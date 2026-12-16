@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI 助手</title>
+    <link rel="stylesheet" href="styles/tokens.css" />
+    <link rel="stylesheet" href="styles/shell.css" />
+    <link rel="modulepreload" href="core/dom.js" />
+    <link rel="modulepreload" href="core/store.js" />
+    <link rel="modulepreload" href="core/hub.js" />
+    <link rel="modulepreload" href="core/page.js" />
+    <link rel="modulepreload" href="core/shortcut.js" />
+    <!-- 不阻塞解析：抢在 core/app.js 的 import 之前把首屏模块拉起来 -->
+    <script src="core/preload.js" async></script>
+  </head>
+  <body>
+    <div class="app">
+      <div class="topbar">
+        <nav class="tabs" id="tabs" role="tablist" aria-label="功能模块"></nav>
+
+        <div class="topbar-actions">
+          <span class="hub-status" id="hub-status" data-state="unknown" role="status" title="AI Hub 状态：检测中">
+            <i class="dot"></i><span id="hub-status-text">检测中</span>
+          </span>
+          <button class="icon-btn" id="btn-refresh" type="button" title="重新检测 AI Hub">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M20 11a8 8 0 10-2.3 5.7" />
+              <path d="M20 5v6h-6" />
+            </svg>
+          </button>
+          <button class="icon-btn" id="btn-settings" type="button" title="设置">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <circle cx="12" cy="12" r="3.2" />
+              <path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-2.9 1.2v.2a2 2 0 11-4 0v-.1a1.7 1.7 0 00-2.9-1.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1A1.7 1.7 0 003 15a2 2 0 010-4h.2a1.7 1.7 0 001.2-2.9l-.1-.1a2 2 0 112.8-2.8l.1.1A1.7 1.7 0 009 4.6V4.4a2 2 0 114 0v.2a1.7 1.7 0 002.9 1.2l.1-.1a2 2 0 112.8 2.8l-.1.1A1.7 1.7 0 0021 11h.2a2 2 0 010 4h-.2" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <main class="view" id="view" role="tabpanel" aria-live="polite">
+        <div class="boot-placeholder" aria-hidden="true">
+          <i class="boot-dot"></i>
+          <span>正在载入</span>
+        </div>
+      </main>
+    </div>
+
+    <script type="module" src="core/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>AI 助手设置</title>
+    <link rel="stylesheet" href="styles/tokens.css" />
+    <link rel="stylesheet" href="styles/shell.css" />
+    <link rel="stylesheet" href="styles/options.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="page-head">
+        <h1>AI 助手设置</h1>
+        <p>扩展只连本地 AI Hub，模型密钥留在 Hub 里，不进浏览器。</p>
+      </header>
+
+      <section class="card">
+        <h2>连接</h2>
+        <label class="field">
+          <span class="label">AI Hub 地址</span>
+          <input id="base-url" class="input" type="url" placeholder="http://127.0.0.1:3010" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span class="label">访问令牌（AI Hub 开启令牌时必填）</span>
+          <input id="token" class="input" type="password" placeholder="在 AI Hub 设置页查看，形如 tQuL…dvAP" autocomplete="off" />
+        </label>
+        <div class="row">
+          <button id="save" class="btn btn-primary" type="button">保存并检测</button>
+          <button id="open-hub" class="btn btn-ghost" type="button">打开 AI Hub 管理台</button>
+        </div>
+        <p id="status" class="status" role="status"></p>
+      </section>
+
+      <section class="card">
+        <h2>默认服务</h2>
+        <div class="grid">
+          <label class="field">
+            <span class="label">会话</span>
+            <select id="service-chat" class="select"></select>
+          </label>
+          <label class="field">
+            <span class="label">EN 翻译</span>
+            <select id="service-translate" class="select"></select>
+          </label>
+          <label class="field">
+            <span class="label">搜索</span>
+            <select id="service-search" class="select"></select>
+          </label>
+        </div>
+        <div class="row">
+          <button id="refresh" class="btn btn-ghost btn-sm" type="button">刷新服务列表</button>
+          <span id="service-hint" class="hint"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>快捷键</h2>
+        <div class="shortcut-row">
+          <button id="shortcut" class="shortcut-btn" type="button">Ctrl + M</button>
+          <button id="shortcut-reset" class="btn btn-ghost btn-sm" type="button">恢复默认</button>
+          <button id="shortcut-clear" class="btn btn-ghost btn-sm" type="button">停用</button>
+        </div>
+        <p id="shortcut-hint" class="hint">在网页或侧边栏里按 Ctrl + M 即可打开 / 关闭侧边栏。</p>
+      </section>
+
+      <section class="card">
+        <h2>网页选中工具栏</h2>
+        <label class="switch">
+          <input id="selection-bar" type="checkbox" />
+          <span class="switch-body">
+            <strong>选中文字时显示浮动工具栏</strong>
+            <em>在选区上方显示「朗读 / 解释 / 翻译 / 精读 / 搜索 / 问助手」；点工具栏上的 ✕ 会直接关掉它，也可以在这里重新打开。</em>
+          </span>
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>用法</h2>
+        <ul class="tips">
+          <li>点工具栏图标打开侧边栏，顶部的四个按钮对应四个模块（EN 里再分「翻译 / 精读 / 生词本」）。</li>
+          <li>在网页里选中文字，选区上方会弹出浮动工具栏；点「问助手」只会把文字带进输入框，不会自动发送。</li>
+          <li>在网页里按快捷键（默认 <kbd>Ctrl</kbd>+<kbd>M</kbd>，macOS 为 <kbd>⌃</kbd>+<kbd>M</kbd>）打开 / 关闭侧边栏；<code>chrome://</code> 等内置页面用 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Y</kbd> 或点工具栏图标。</li>
+          <li>页面上选中文字后右键，也可直接「解释 / 翻译 / 搜索 / 精读」；翻译只做中文 ⇄ 英文。</li>
+          <li>模块源码在 <code>modules/&lt;id&gt;/</code>，新增一个 Tab 只需加目录并在 <code>core/app.js</code> 里注册一行。</li>
+        </ul>
+      </section>
+    </main>
+
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

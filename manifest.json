@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "AI 助手 · 浏览器侧边栏",
+  "version": "2.10.0",
+  "description": "基于本地 AI Hub 的浏览器侧边栏助手：会话、搜索、EN（中英互译 + 英文精读）、MD 预览四个模块；网页选中文字后弹出朗读 / 解释 / 翻译 / 精读 / 搜索工具栏。",
+
+  "minimum_chrome_version": "119",
+
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+
+  "action": {
+    "default_title": "打开 AI 助手"
+  },
+
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+
+  "options_page": "options.html",
+
+  "permissions": ["storage", "sidePanel", "contextMenus", "activeTab", "scripting"],
+
+  "host_permissions": ["http://127.0.0.1:3010/*", "http://localhost:3010/*"],
+
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/content.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true,
+      "match_origin_as_fallback": true
+    }
+  ],
+
+  "commands": {
+    "open-assistant": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "mac": "Command+Shift+Y"
+      },
+      "description": "打开 / 关闭 AI 助手侧边栏"
+    }
+  }
+}

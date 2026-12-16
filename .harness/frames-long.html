@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>frames harness · 长文档</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 12px 16px;
+        font: 14px/1.7 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        color: #222;
+        background: #fff;
+      }
+      h1 { margin: 0 0 8px; font-size: 18px; }
+      p { margin: 0 0 6px; color: #444; }
+    </style>
+  </head>
+  <body>
+    <main id="doc">
+      <h1>长文档子框架</h1>
+      <p id="intro">这个框架里的正文超过一万字，用来验证读取上限不会把后面的章节吞掉。</p>
+    </main>
+
+    <script src="/.harness/frames-mock.js"></script>
+    <script src="/content/content.js"></script>
+    <script>
+      const COUNT = 320;
+      const paragraphs = [];
+      for (let i = 1; i <= COUNT; i += 1) {
+        const label = `LONGDOC-${String(i).padStart(3, '0')}`;
+        paragraphs.push(
+          `<p>${label} 第 ${i} 段：这一段用来把框架正文堆到一万字以上，验证读取时按段落截断的边界在哪里，后面的章节不能被悄悄丢掉。</p>`,
+        );
+      }
+      paragraphs.push('<p>LONGDOC-END 这里是全文最后一段，读到它就说明整篇都拿到了。</p>');
+      document.getElementById('doc').insertAdjacentHTML('beforeend', paragraphs.join(''));
+
+      window.__ready = true;
+    </script>
+  </body>
+</html>

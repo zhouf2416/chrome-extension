@@ -1,0 +1,383 @@
+/* MD 预览模块 */
+
+.md-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  flex: none;
+}
+
+.md-actions {
+  display: flex;
+  gap: 2px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.md-action-strong {
+  background: var(--primary-weak);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.md-action-strong:hover {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.md-action.is-on {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.md-action.is-on:hover {
+  background: var(--primary-strong);
+  color: var(--on-primary);
+}
+
+.md-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--primary-weak);
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  flex: none;
+}
+
+.md-note[hidden] {
+  display: none;
+}
+
+.md-note-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.md-note-btn {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.md-note-btn:hover {
+  background: rgba(77, 107, 254, 0.12);
+}
+
+.md-action {
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+
+.md-action:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.md-panes {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.md-panes[data-view="split"] {
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+/* 预览区 + 覆盖其上的大纲层：两者共用同一个网格单元 */
+.md-preview-wrap {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.md-editor {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: 12.5px/1.75 var(--mono);
+  outline: none;
+  resize: none;
+}
+
+.md-editor::placeholder {
+  color: var(--text-faint);
+}
+
+.md-preview {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+
+.md-panes[data-view="edit"] .md-preview-wrap,
+.md-panes[data-view="preview"] .md-editor {
+  display: none;
+}
+
+.md-panes[data-view="preview"] .md-preview {
+  border-top: 0;
+}
+
+.md-panes[data-view="edit"] .md-editor {
+  border-top: 0;
+}
+
+.md-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-faint);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.md-save {
+  color: var(--text-faint);
+}
+
+.md-preview .empty {
+  padding: 32px 12px;
+  gap: 6px;
+}
+
+/* ---------- 大纲目录：悬浮在预览区上，可拖动、可收起 ---------- */
+
+/* 透明覆盖层只垫在预览区上：指针默认穿透，滚轮照常落在下面的正文 */
+.md-outline-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.md-outline {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: min(210px, calc(100% - 16px));
+  pointer-events: auto;
+  color: var(--text);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.md-outline[hidden] {
+  display: none;
+}
+
+/* 收起后只剩一个圆形小按钮，宽度交给按钮自己 */
+.md-outline[data-collapsed="true"] {
+  width: auto;
+}
+
+.md-outline-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+  animation: md-outline-in 0.14s ease-out;
+}
+
+.md-outline.is-dragging .md-outline-panel {
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22);
+}
+
+.md-outline-title {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 5px 5px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-dim);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: grab;
+  touch-action: none;
+}
+
+.md-outline.is-dragging .md-outline-title {
+  cursor: grabbing;
+}
+
+.md-outline-title > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  opacity: 0.8;
+}
+
+.md-outline-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.md-outline-count {
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.md-outline-collapse {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.md-outline-collapse:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.md-outline-collapse > svg {
+  width: 12px;
+  height: 12px;
+}
+
+.md-outline-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 0;
+  scrollbar-width: thin;
+}
+
+.md-outline-item {
+  display: block;
+  width: 100%;
+  padding: 3px 10px 3px 8px;
+  border: 0;
+  border-left: 2px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.md-outline-item:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.md-outline-item.is-active {
+  border-left-color: var(--primary);
+  background: var(--primary-weak);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.md-outline-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-outline-toggle {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-sm);
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, transform 0.15s;
+}
+
+.md-outline-toggle:hover {
+  background: var(--surface);
+  color: var(--primary);
+  transform: scale(1.06);
+}
+
+.md-outline-toggle > svg {
+  width: 15px;
+  height: 15px;
+}
+
+.md-outline[data-collapsed="false"] .md-outline-toggle,
+.md-outline[data-collapsed="true"] .md-outline-panel {
+  display: none;
+}
+
+@keyframes md-outline-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .md-outline-panel {
+    animation: none;
+  }
+
+  .md-outline-toggle {
+    transition: none;
+  }
+}

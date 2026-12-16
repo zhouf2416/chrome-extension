@@ -1,0 +1,99 @@
+/* 设计变量：颜色、间距、圆角、字号。深色模式只覆盖颜色。 */
+:root {
+  color-scheme: light dark;
+
+  --bg: #f5f6fa;
+  --surface: #ffffff;
+  --surface-2: #eef0f6;
+  --surface-3: #e4e7f0;
+  --border: #e5e8f0;
+  --text: #191c24;
+  --text-dim: #666c7a;
+  --text-faint: #9aa0ad;
+
+  --primary: #4d6bfe;
+  --primary-strong: #3a56e0;
+  --primary-weak: #eaeeff;
+  --on-primary: #ffffff;
+
+  --danger: #e5484d;
+  --ok: #16a34a;
+  --warn: #d97706;
+
+  --shadow-sm: 0 1px 2px rgba(18, 23, 45, 0.06);
+  --shadow-md: 0 8px 28px rgba(18, 23, 45, 0.12);
+  --ring: 0 0 0 3px rgba(77, 107, 254, 0.18);
+
+  --r-lg: 16px;
+  --r-md: 12px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --gap-5: 20px;
+
+  --font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Consolas, monospace;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-base: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131519;
+    --surface: #1c1f26;
+    --surface-2: #242832;
+    --surface-3: #2c313d;
+    --border: #2d3240;
+    --text: #e8eaf1;
+    --text-dim: #a2a8b7;
+    --text-faint: #767d8d;
+
+    --primary: #6c86ff;
+    --primary-strong: #8a9dff;
+    --primary-weak: #232b4a;
+    --on-primary: #0f1220;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.5);
+    --ring: 0 0 0 3px rgba(108, 134, 255, 0.25);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: var(--fs-base) / 1.6 var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+  border-radius: var(--r-sm);
+}

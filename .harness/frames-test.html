@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>frames harness · 顶层文档</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 18px 20px 40px;
+        font: 14px/1.7 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        color: #222;
+        background: #fff;
+      }
+      header h1 { margin: 0 0 6px; font-size: 24px; }
+      header p { margin: 0 0 12px; color: #555; }
+      iframe { display: block; border: 1px dashed #ccd; margin-bottom: 10px; background: #fafbff; }
+      #result-title { margin: 18px 0 6px; font-size: 14px; color: #4d6bfe; font-weight: 600; }
+      #result {
+        margin: 0;
+        padding: 12px 14px;
+        border: 1px solid #e3e7f2;
+        border-radius: 10px;
+        background: #f7f9ff;
+        color: #2b3242;
+        font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1 id="shell-heading">工作台</h1>
+      <p id="shell-text">
+        导航：首页 文档 消息 日历 云盘。顶层文档只有一个外壳，正文其实都躺在下面的 iframe 里，这正是侧边栏「总结当前网页」读不到内容的那种页面。
+      </p>
+    </header>
+
+    <!-- 同源子框架，自己还嵌了一层 -->
+    <iframe id="doc-frame" src="/.harness/frames-child.html?name=doc&amp;nest=1" width="680" height="260"></iframe>
+    <!-- 跨域：另一个端口就是另一个源 -->
+    <iframe id="cross-frame" src="http://127.0.0.1:9322/.harness/frames-child.html?name=cross" width="680" height="200"></iframe>
+    <!-- 太短，应该被当成广告丢掉 -->
+    <iframe id="banner-frame" src="/.harness/frames-child.html?name=banner&amp;short=1" width="320" height="70"></iframe>
+    <!-- 同一份文档套了两层，应该只留一份 -->
+    <iframe id="dup-frame-1" src="/.harness/frames-child.html?name=dup" width="320" height="120"></iframe>
+    <iframe id="dup-frame-2" src="/.harness/frames-child.html?name=dup" width="320" height="120"></iframe>
+    <!-- display:none 的预加载框架，innerText 拿不到，要走 textContent 兜底 -->
+    <iframe id="hidden-frame" style="display: none" src="/.harness/frames-child.html?name=hidden"></iframe>
+    <!-- 不带 allow-scripts 的 sandbox：content script 根本不会跑，验证不会把采集拖死 -->
+    <iframe id="sandbox-frame" sandbox src="/.harness/frames-child.html?name=sandboxed"></iframe>
+    <!-- 正文两万多字：验证读取上限不会把后面的章节吞掉 -->
+    <iframe id="long-frame" src="/.harness/frames-long.html" width="680" height="560"></iframe>
+    <!-- 虚拟滚动：只渲染屏幕附近几块，验证深读会滚一遍再拼起来 -->
+    <iframe id="virtual-frame" src="/.harness/frames-virtual.html" width="680" height="560"></iframe>
+
+    <p id="result-title">content.js 汇总回来的正文（前 1200 字）</p>
+    <pre id="result">（还没读）</pre>
+
+    <script src="/.harness/frames-mock.js"></script>
+    <script src="/content/content.js"></script>
+    <script>
+      window.__readPage = async (options = {}) => {
+        const at = performance.now();
+        const result = await window.__send({ type: 'page.content', ...options });
+        return { ...result, elapsed: Math.round(performance.now() - at) };
+      };
+
+      window.__readSelection = async () => {
+        const at = performance.now();
+        const result = await window.__send({ type: 'page.selection' });
+        return { ...result, elapsed: Math.round(performance.now() - at) };
+      };
+
+      window.__fillResult = (text) => {
+        document.getElementById('result').textContent = String(text || '').slice(0, 1200);
+      };
+
+      window.__ready = true;
+    </script>
+  </body>
+</html>

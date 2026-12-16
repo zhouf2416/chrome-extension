@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../styles/tokens.css" />
+    <link rel="stylesheet" href="../styles/shell.css" />
+    <title>markdown module harness</title>
+    <style>
+      body {
+        margin: 0;
+        height: 100vh;
+        width: 420px;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        font: var(--fs-base) / 1.6 var(--font);
+        background: var(--bg);
+        color: var(--text);
+      }
+      #view {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="view"></div>
+    <script type="module">
+      import { h } from '../core/dom.js';
+
+      window.__errors = [];
+      window.addEventListener('error', (event) => window.__errors.push(String(event.message)));
+      window.addEventListener('unhandledrejection', (event) => window.__errors.push(String(event.reason?.message || event.reason)));
+
+      // 用 localStorage 模拟 chrome.storage，刷新页面后还能验证位置 / 收起状态
+      const STORE_KEY = 'harness.state';
+      const KB = new Map(JSON.parse(localStorage.getItem(STORE_KEY) || '[]'));
+      const store = {
+        async readState(key, fallback) {
+          return KB.has(key) ? KB.get(key) : fallback;
+        },
+        async writeState(key, value) {
+          KB.set(key, value);
+          localStorage.setItem(STORE_KEY, JSON.stringify([...KB]));
+          return value;
+        },
+      };
+      const ctx = {
+        store,
+        toast: (message, kind) => console.log('[toast]', kind || '', message),
+        page: {
+          async markdownInfo() {
+            return { isMarkdown: false };
+          },
+          async previewState() {
+            return { active: false };
+          },
+          async selection() {
+            return '';
+          },
+          async renderOnPage() {
+            return { active: true };
+          },
+          async restorePage() {
+            return { active: false };
+          },
+        },
+      };
+
+      const module = await import('../modules/markdown/module.js');
+      for (const href of module.default.styles) {
+        document.head.append(h('link', { rel: 'stylesheet', href, dataset: { moduleCss: href } }));
+      }
+      const root = h('div', { class: 'module', dataset: { module: 'markdown' } });
+      document.getElementById('view').append(root);
+      const instance = module.default.mount(root, ctx);
+      window.__md = { root, instance, KB };
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      window.__ready = true;
+    </script>
+  </body>
+</html>
