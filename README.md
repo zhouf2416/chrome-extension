@@ -15,6 +15,28 @@
 
 Chrome 原生侧边栏标题栏已经显示扩展图标和名称，所以页面里不再单独放一行品牌；四个功能按钮、Hub 状态和刷新/设置共用一行。
 
+## 界面预览
+
+> 截图由 `.harness` 下的无头 Chrome 验收脚本生成，界面里的对话、翻译内容是 mock 数据。
+
+| 侧边栏主界面 | 多会话历史 | MD 预览与悬浮大纲 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/sidebar.png" width="230" alt="侧边栏主界面"> | <img src="docs/screenshots/chat-sessions.png" width="230" alt="多会话历史"> | <img src="docs/screenshots/md-outline.png" width="230" alt="Markdown 预览与悬浮大纲"> |
+| 顶栏四个功能按钮 + AI Hub 连接状态 | 多会话按最近使用排序，可切换、两步确认删除 | 编辑 / 分屏 / 预览，悬浮大纲可拖动、可收起 |
+
+| EN · 翻译 | EN · 精读 | EN · 生词本 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/en-translate.png" width="230" alt="EN 翻译"> | <img src="docs/screenshots/en-read.png" width="230" alt="EN 精读"> | <img src="docs/screenshots/en-words.png" width="230" alt="EN 生词本"> |
+| 中英互译，按原文自动判断方向 | 点任意单词查音标、释义和例句 | 收藏的生词可朗读、删除、清空 |
+
+![网页选中文字后的浮动工具栏](docs/screenshots/selection-bar.png)
+
+*在网页里选中文字后，工具栏会浮在选区上方：朗读 / 解释 / 翻译 / 精读 / 搜索 / 问助手。*
+
+![Markdown 整页预览与悬浮大纲](docs/screenshots/md-page-outline.png)
+
+*打开 Markdown 页面时可以一键把渲染结果覆盖到整页，右侧悬浮大纲随滚动高亮当前章节。*
+
 ## 跑起来
 
 1. **启动 AI Hub**（侧边栏的数据来源）
@@ -25,7 +47,7 @@ Chrome 原生侧边栏标题栏已经显示扩展图标和名称，所以页面�
 2. 打开 `chrome://extensions` → 右上角开 **开发者模式** → **加载已解压的扩展程序** → 选本目录
 3. 点工具栏上的图标，侧边栏会打开。若显示「未连接 AI Hub」，点右上角 ⚙ 进设置，填：
    - AI Hub 地址：`http://127.0.0.1:3010`
-   - **访问令牌**：AI Hub 的「设置」页显示为 `tQuL••••dvAP`，把那串完整值粘进来（它保护 `/gateway`）
+   - **访问令牌**：AI Hub 的「设置」页显示的访问令牌（形如 `AbCd••••WxYz`），把那串完整值粘进来（它保护 `/gateway`）
 4. 回到侧边栏，直接对话；或在网页上选中文字，用弹出的浮动工具栏（朗读 / 解释 / 翻译 / 精读 / 搜索 / 问助手），也可以右键选「解释 / 翻译 / 搜索 / 精读」
 
 在网页里按 `Ctrl+M`（macOS 为 `⌃M`）即可打开 / 关闭侧边栏；焦点在侧边栏里时也可以按。`chrome://` 等扩展脚本进不去的页面用 `Ctrl+Shift+Y`（macOS `⌘⇧Y`）或点工具栏图标。快捷键可以在设置页录制新的组合，也可以停用。
