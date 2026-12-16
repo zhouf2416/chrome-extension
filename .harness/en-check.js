@@ -101,8 +101,10 @@ const STUB = `
     if (url.includes('/gateway/')) {
       const body = init && init.body ? String(init.body) : '';
       const content = body.includes('单词')
-        ? '音标：/test/\\n释义：n. 测试；v. 测试\\n例句：This is a test. —— 这是一个测试。'
-        : '这是测试译文。';
+        ? '音标：/həˈləʊ/\\n释义：int. 你好；喂\\n例句：Hello, how are you? —— 你好，你好吗？'
+        : body.includes('Hello from menu')
+          ? '来自菜单的问候。'
+          : 'Hello again.';
       return json({ choices: [{ message: { content } }] });
     }
     if (url.startsWith('http://127.0.0.1:3010')) return json({ ok: true });
@@ -291,13 +293,13 @@ async function check(cdp) {
   // 手动改方向后，打字不再被自动翻转
   await cdp.evaluate("(() => { const s = document.querySelector('[data-pane=translate] select'); s.value = 'en'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()");
   await sleep(50);
-  await cdp.evaluate(setSource('Hello again'));
+  await cdp.evaluate(setSource('你好，再次见面'));
   await sleep(150);
   assert((await cdp.evaluate("document.querySelector('[data-pane=translate] select').value")) === 'en', '手动选的方向被打字覆盖了');
 
   await cdp.evaluate("document.querySelector('.en-run').click()");
   assert(await cdp.waitFor("Boolean(document.querySelector('.en-result .result-card .md')) && document.querySelector('.en-result .result-card .md').textContent.trim().length > 0"), '翻译没有输出');
-  assert((await cdp.evaluate("document.querySelector('.en-result .result-card .md').textContent.trim()")) === '这是测试译文。', '译文内容不对');
+  assert((await cdp.evaluate("document.querySelector('.en-result .result-card .md').textContent.trim()")) === 'Hello again.', '译文内容不对');
   await cdp.shot('en-translate.png');
 
   /* ----- 精读：分词 + 查词 + 收藏 ----- */
@@ -335,7 +337,7 @@ async function check(cdp) {
   await cdp.send('Page.navigate', { url: `http://127.0.0.1:${SERVER_PORT}/sidepanel.html?debug=1&pending=1` });
   assert(
     await cdp.waitFor(
-      "Boolean(document.querySelector('.en-result .result-card .md')) && document.querySelector('.en-result .result-card .md').textContent.includes('这是测试译文')",
+      "Boolean(document.querySelector('.en-result .result-card .md')) && document.querySelector('.en-result .result-card .md').textContent.includes('来自菜单的问候')",
     ),
     '右键「翻译」首次挂载时没有自动跑',
   );
