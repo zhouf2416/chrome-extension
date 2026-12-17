@@ -4,7 +4,7 @@
  * 浏览器扩展不直接持有任何模型密钥，只调本地网关（默认 http://127.0.0.1:3010）：
  *   GET  /api/health          健康检查
  *   GET  /api/services        服务列表（含模型、协议、是否配置密钥）
- *   POST /gateway/<id>/chat/completions   OpenAI 兼容对话，支持 SSE
+ *   POST /gateway/ai-hub/chat/completions   OpenAI 兼容对话，model 填网关服务名称，支持 SSE
  *   POST /api/tools/search     网络搜索（密钥由 Hub 托管）
  */
 
@@ -23,9 +23,12 @@ function baseUrl(settings) {
   return String(settings.hub.baseUrl || '').trim().replace(/\/+$/, '');
 }
 
-function buildHeaders(settings, extra = {}) {
-  const headers = { 'x-hub-caller': 'browser-assistant', ...extra };
-  if (settings.hub.token) headers['x-hub-token'] = settings.hub.token;
+function buildHeaders(settings, gateway) {
+  const headers = { 'x-hub-caller': 'browser-assistant' };
+  if (settings.hub.token) {
+    if (gateway) headers.authorization = `Bearer ${settings.hub.token}`;
+    else headers['x-hub-token'] = settings.hub.token;
+  }
   return headers;
 }
 
@@ -50,7 +53,7 @@ async function toError(response) {
 async function request(path, { method = 'GET', body, signal, settings } = {}) {
   const config = settings ?? (await getSettings());
   const url = `${baseUrl(config)}${path}`;
-  const init = { method, signal, headers: buildHeaders(config) };
+  const init = { method, signal, headers: buildHeaders(config, path.startsWith('/gateway/')) };
 
   if (body !== undefined) {
     init.body = JSON.stringify(body);
@@ -167,30 +170,42 @@ export async function searchServices() {
 
 /* ---------------- 对话 ---------------- */
 
-/**
- * 流式对话。onDelta 收到增量文本，onReasoning 收到思考过程（模型支持时）。
- * 返回完整文本，便于调用方落库。
- */
-export async function chatStream({
-  serviceId,
-  messages,
-  temperature = 0.7,
-  maxTokens,
-  signal,
-  onDelta,
-  onReasoning,
-}) {
-  const response = await request(`/gateway/${encodeURIComponent(serviceId)}/chat/completions`, {
+// 设置中保存的是管理接口的内部 id；统一网关的 model 使用服务名称。
+// 同时用 service 参数指定内部 id，避免多个服务使用相同名称时选错。
+async function chatTarget(serviceId) {
+  const services = await listServices();
+  let service = services.find((item) => item.id === serviceId);
+  if (!service) {
+    service = (await listServices({ maxAge: 0 })).find((item) => item.id === serviceId);
+  }
+  if (!service?.name) {
+    throw new HubError('所选对话服务不存在或没有服务名称，请刷新服务列表并重新选择', { code: 'not_found' });
+  }
+  return { path: `/gateway/ai-hub/chat/completions?service=${encodeURIComponent(service.id)}`, model: service.name };
+}
+
+async function chatRequest({ serviceId, messages, temperature, maxTokens, signal }, stream) {
+  const { path, model } = await chatTarget(serviceId);
+  return request(path, {
     method: 'POST',
     signal,
-    body: { messages, stream: true, temperature, ...(maxTokens ? { max_tokens: maxTokens } : {}) },
+    body: { model, messages, stream, temperature: temperature ?? (stream ? 0.7 : 0.3), ...(maxTokens ? { max_tokens: maxTokens } : {}) },
   });
+}
 
+async function readCompletion(response) {
+  const data = await response.json();
+  return data?.choices?.[0]?.message?.content ?? '';
+}
+
+/** 流式增量只推送正文，返回完整内容用于保存。 */
+export async function chatStream(options) {
+  const { onDelta } = options;
+  const response = await chatRequest(options, true);
   const contentType = response.headers.get('content-type') || '';
   if (!contentType.includes('text/event-stream')) {
     // 上游忽略了 stream 参数，退回一次性 JSON
-    const data = await response.json();
-    const content = data?.choices?.[0]?.message?.content ?? '';
+    const content = await readCompletion(response);
     if (content) onDelta?.(content);
     return content;
   }
@@ -203,7 +218,7 @@ export async function chatStream({
   const consume = (rawEvent) => {
     for (const line of rawEvent.split('\n')) {
       const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith(':') || !trimmed.startsWith('data:')) continue;
+      if (!trimmed.startsWith('data:')) continue;
       const payload = trimmed.slice(5).trim();
       if (!payload || payload === '[DONE]') continue;
 
@@ -220,8 +235,6 @@ export async function chatStream({
       }
 
       const delta = json?.choices?.[0]?.delta ?? {};
-      const reasoning = delta.reasoning_content ?? delta.reasoning;
-      if (reasoning) onReasoning?.(reasoning);
       if (delta.content) {
         content += delta.content;
         onDelta?.(delta.content);
@@ -246,15 +259,8 @@ export async function chatStream({
   return content;
 }
 
-/** 一次性对话（查词、短改写这类不需要流式的场景） */
-export async function chatOnce({ serviceId, messages, temperature = 0.3, maxTokens, signal }) {
-  const response = await request(`/gateway/${encodeURIComponent(serviceId)}/chat/completions`, {
-    method: 'POST',
-    signal,
-    body: { messages, stream: false, temperature, ...(maxTokens ? { max_tokens: maxTokens } : {}) },
-  });
-  const data = await response.json();
-  return data?.choices?.[0]?.message?.content ?? '';
+export async function chatOnce(options) {
+  return readCompletion(await chatRequest(options, false));
 }
 
 /* ---------------- 工具 ---------------- */
@@ -267,14 +273,5 @@ export async function search({ query, serviceId, count = 8, needContent = false,
   return {
     results: Array.isArray(data?.results) ? data.results : [],
     serviceName: data?.serviceName ?? '',
-    latencyMs: data?.latencyMs ?? 0,
   };
-}
-
-export async function fetchUrl({ url, serviceId, signal }) {
-  const body = { url };
-  if (serviceId) body.serviceId = serviceId;
-  const response = await request('/api/tools/fetch', { method: 'POST', body, signal });
-  const data = await response.json();
-  return data?.content ?? data?.text ?? '';
 }

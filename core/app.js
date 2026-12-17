@@ -10,11 +10,12 @@ import { h, clear, toast } from './dom.js';
 import * as store from './store.js';
 import * as hub from './hub.js';
 import * as page from './page.js';
-import { parseShortcut, shortcutMatches } from './shortcut.js';
+import './shortcut.js';
+const { parseShortcut, shortcutMatches, effectiveShortcut } = globalThis.assistantShortcut;
 
 /* ---------------- 侧边栏开关 ---------------- */
 
-let panelShortcut = parseShortcut(store.effectiveShortcut(undefined));
+let panelShortcut = parseShortcut(effectiveShortcut());
 
 function closePanelPage() {
   try {
@@ -33,10 +34,7 @@ function closePanelPage() {
   }, 150);
 }
 
-/*
- * sidePanel 没有 close() API：后台确认面板已打开后发消息过来，
- * 由面板页自己关闭。带 windowId 时只关当前窗口的面板。
- */
+// 兼容尚无 sidePanel.close 的 Chrome 版本，只关闭目标窗口的面板。
 chrome.runtime.onMessage.addListener((message) => {
   if (message?.type !== 'assistant.closePanel') return;
   if (!message.windowId) {
@@ -52,10 +50,7 @@ chrome.runtime.onMessage.addListener((message) => {
   }
 });
 
-/*
- * 焦点在侧边栏里时 content script 收不到按键，这里自己匹配一次；
- * 否则 Ctrl+P 会落到浏览器的打印命令上。
- */
+// 焦点在侧边栏时网页收不到快捷键。
 window.addEventListener(
   'keydown',
   (event) => {
@@ -72,11 +67,10 @@ const MODULES = [
   { id: 'chat', label: '会话', title: '和 AI 对话', load: () => import('../modules/chat/module.js') },
   { id: 'search', label: '搜索', title: '网页搜索 / 页面内查找', load: () => import('../modules/search/module.js') },
   { id: 'en', label: 'EN', title: '中英互译 / 英文精读', load: () => import('../modules/en/module.js') },
-  { id: 'markdown', label: 'MD 预览', title: 'Markdown 预览', load: () => import('../modules/markdown/module.js') },
 ];
 
 // 「翻译」和「English」已经合并成 EN：旧存档里的 lastTab / 预热提示直接映射过去
-const LEGACY_TABS = { translate: 'en', english: 'en' };
+const LEGACY_TABS = { translate: 'en', english: 'en', markdown: 'chat' };
 
 function normalizeTabId(id) {
   return LEGACY_TABS[id] ?? id;
@@ -117,7 +111,6 @@ const els = {
 };
 
 const instances = new Map();
-let currentId = '';
 
 /* ---------------- 启动计时（诊断用） ---------------- */
 
@@ -182,14 +175,11 @@ function bootSummary() {
 const HUB_STATUS_KEY = 'assistant.hubStatus';
 
 /** 上次探活结论放 session：浏览器关掉就清空，不会拿隔夜的「已连接」骗人 */
-function readCachedHubStatus() {
+async function readCachedHubStatus() {
   try {
-    return chrome.storage.session
-      .get(HUB_STATUS_KEY)
-      .then((stored) => stored?.[HUB_STATUS_KEY] ?? null)
-      .catch(() => null);
+    return (await chrome.storage.session.get(HUB_STATUS_KEY))?.[HUB_STATUS_KEY] ?? null;
   } catch {
-    return Promise.resolve(null);
+    return null;
   }
 }
 
@@ -199,11 +189,10 @@ function setHubState(state, label, title = label) {
   els.healthDot.title = title;
 }
 
-function paintCachedHubStatus(status) {
-  if (!status) return false;
+function paintHubStatus(status) {
+  if (!status) return;
   if (status.ok) setHubState('online', '已连接', `AI Hub 已连接 · 端口 ${status.port || 3010}`);
   else setHubState('offline', '未连接', '未连接 AI Hub（默认 127.0.0.1:3010）');
-  return true;
 }
 
 /**
@@ -215,12 +204,11 @@ async function refreshHub({ showLoading = true } = {}) {
   let status;
   try {
     const info = await hub.health();
-    status = { ok: true, port: info.port || 3010, at: Date.now() };
-    setHubState('online', '已连接', `AI Hub 已连接 · 端口 ${status.port}`);
+    status = { ok: true, port: info.port || 3010 };
   } catch {
-    status = { ok: false, at: Date.now() };
-    setHubState('offline', '未连接', '未连接 AI Hub（默认 127.0.0.1:3010）');
+    status = { ok: false };
   }
+  paintHubStatus(status);
   try {
     chrome.storage.session.set({ [HUB_STATUS_KEY]: status }).catch(() => {});
   } catch {
@@ -304,7 +292,6 @@ async function activate(id, payload) {
     if (!active) entry.instance.hide?.();
   }
 
-  currentId = meta.id;
   for (const tab of els.tabs.children) {
     tab.setAttribute('aria-selected', String(tab.dataset.id === meta.id));
   }
@@ -371,13 +358,13 @@ async function boot() {
     readCachedHubStatus(),
   ]);
   markBoot('state');
-  panelShortcut = parseShortcut(store.effectiveShortcut(settings.shortcut));
+  panelShortcut = parseShortcut(effectiveShortcut(settings.shortcut));
   store.onSettingsChange((next) => {
-    panelShortcut = parseShortcut(store.effectiveShortcut(next.shortcut));
+    panelShortcut = parseShortcut(effectiveShortcut(next.shortcut));
   });
 
   // 顶栏先用上次的结论（一次本地读，不走网络），探活留到首屏之后
-  paintCachedHubStatus(cachedStatus);
+  paintHubStatus(cachedStatus);
 
   const tabId = pending?.moduleId || settings.ui?.lastTab || 'chat';
   await activate(tabId, pending?.payload);
@@ -410,13 +397,11 @@ async function boot() {
  */
 async function startHub(cachedStatus) {
   // 轮询和可见性监听先挂上（它们本身不发请求），保证不会漏掉「切回来」的时机
-  setInterval(() => {
+  const refreshVisible = () => {
     if (document.visibilityState === 'visible') refreshHub({ showLoading: false });
-  }, 45_000);
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') refreshHub({ showLoading: false });
-  });
+  };
+  setInterval(refreshVisible, 45_000);
+  document.addEventListener('visibilitychange', refreshVisible);
 
   // 让出一帧：让首屏先真正画出去，再发第一个网络请求
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -433,5 +418,3 @@ boot().catch((error) => {
   clear(els.view);
   els.view.append(h('div', { class: 'empty' }, h('strong', {}, '启动失败'), h('span', {}, String(error?.message || error))));
 });
-
-export { ctx, currentId };

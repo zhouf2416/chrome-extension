@@ -13,7 +13,7 @@
   var HINT_KEY = 'assistant.bootHint';
   var DEFAULT_TAB = 'chat';
   // 「翻译」和「English」合并成 EN 后，旧提示指向不存在的目录，映射一下
-  var LEGACY_TABS = { translate: 'en', english: 'en' };
+  var LEGACY_TABS = { translate: 'en', english: 'en', markdown: 'chat' };
 
   var tab = DEFAULT_TAB;
   try {

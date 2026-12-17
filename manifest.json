@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "AI 助手 · 浏览器侧边栏",
   "version": "2.10.0",
-  "description": "基于本地 AI Hub 的浏览器侧边栏助手：会话、搜索、EN（中英互译 + 英文精读）、MD 预览四个模块；网页选中文字后弹出朗读 / 解释 / 翻译 / 精读 / 搜索工具栏。",
+  "description": "侧边栏提供会话、搜索、EN（中英互译与英文精读）三个模块，支持网页划词操作；独立 Markdown 阅读器可直接预览本地文件和在线原文。",
 
   "minimum_chrome_version": "119",
 
@@ -35,11 +35,18 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["content/content.js"],
+      "js": ["core/shortcut.js", "content/content.js"],
       "run_at": "document_start",
       "all_frames": true,
       "match_about_blank": true,
       "match_origin_as_fallback": true
+    }
+  ],
+
+  "web_accessible_resources": [
+    {
+      "resources": ["core/document.js", "core/outline.js", "vendor/marked/marked.esm.js"],
+      "matches": ["file:///*", "http://*/*", "https://*/*"]
     }
   ],
 

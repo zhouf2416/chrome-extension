@@ -3,12 +3,8 @@
  * 侧边栏会被随时销毁，模块里不要留「唯一副本」的状态。
  */
 
+import './shortcut.js';
 const SETTINGS_KEY = 'assistant.settings';
-
-export const DEFAULT_OPEN_SHORTCUT = 'Ctrl+M';
-
-// 历次默认值：没有 custom 标记的旧存档里出现这些值，就跟随当前默认值
-const LEGACY_DEFAULT_SHORTCUTS = new Set(['Mod+K', 'Mod+Z', 'Mod+Shift+Z', 'Mod+Shift+K', 'Mod+/', 'Mod+0', 'Mod+P']);
 
 export const DEFAULT_SETTINGS = {
   hub: {
@@ -28,21 +24,9 @@ export const DEFAULT_SETTINGS = {
   shortcut: {
     // Mod = Windows/Linux 的 Ctrl、macOS 的 Command；
     // 只有用户改过键才会写入 custom，缺省表示跟随这里
-    openPanel: DEFAULT_OPEN_SHORTCUT,
+    openPanel: globalThis.assistantShortcut.defaultKey,
   },
 };
-
-/**
- * 实际生效的快捷键。
- * 没有 custom 标记的旧存档：历次默认值自动跟随当前默认，
- * 用户改过的其他值（包括空字符串停用）继续保留。
- */
-export function effectiveShortcut(shortcut) {
-  if (!shortcut || typeof shortcut.openPanel !== 'string') return DEFAULT_OPEN_SHORTCUT;
-  if (shortcut.custom === true) return shortcut.openPanel;
-  if (shortcut.custom === false) return DEFAULT_OPEN_SHORTCUT;
-  return LEGACY_DEFAULT_SHORTCUTS.has(shortcut.openPanel) ? DEFAULT_OPEN_SHORTCUT : shortcut.openPanel;
-}
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);

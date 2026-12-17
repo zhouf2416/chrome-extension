@@ -4,7 +4,7 @@
  * 读选中文字、读正文、页面内查找、跳到某个命中；
  * 以及「这个页面本身是不是 Markdown」的判定、整页预览，
  * 和整页预览时浮在页面上的可拖动大纲。
- * 不引入任何依赖，也不和页面 JS 共享作用域（隔离世界）。
+ * 本地 Markdown 文件自动预览，在线原文手动预览；仅在需要时加载文档渲染器。
  */
 
 (function () {
@@ -20,9 +20,10 @@
   const OUTLINE_DEFAULT_RIGHT = 16;
   const OUTLINE_DEFAULT_TOP = 64;
   const MAX_TEXT = 120000;
-  const MAX_MARKDOWN = 200000;
+  const MAX_MARKDOWN = 1_000_000; // 超限保留原文，绝不把前半段冒充完整文件
+  const LOCAL_MARKDOWN = location.protocol === 'file:' && /\.(md|markdown|mdown|mkd)$/i.test(location.pathname);
+  const RAW_DOCUMENT = /^(?:text\/(?:plain|(?:x-)?markdown)|application\/markdown)$/i.test(document.contentType);
   const MAX_HITS = 50;
-  const MARKDOWN_CACHE_TTL = 10_000;
 
   /*
    * 这个脚本现在注入到每个 frame（manifest 里的 all_frames）。页面自己的 DOM 只在当前文档里，
@@ -52,19 +53,13 @@
 
   let hitMarks = [];
   let flashTimer = 0;
-  let previewState = null; // { html, source, title, host, hidden, active }
+  let previewState = null; // { host, pre, display }，还原时释放文档
+  let previewTask = null; // 避免自动打开和手动请求期间重复渲染
   let pageOutline = null; // 整页预览时浮在页面上的大纲
-  let outlinePrefs = { right: null, top: null, collapsed: false };
-  let outlinePrefsLoaded = false;
+  const outlinePrefs = { right: null, top: null, collapsed: false };
   let outlineSaveTimer = 0;
   let outlineSpyFrame = 0;
-  let outlineJumpLock = 0;
-  let markdownCache = null; // { key, at, info }
   let frameCollect = null; // 正在等子框架回话：{ id, entries, hello, text, deep }
-
-  // 命中样式等到真正查找时再插入，页面加载阶段不碰 DOM
-  // 大纲位置只有顶层文档用得上，别让每个 iframe 都去读一遍存储
-  if (IS_TOP_FRAME) loadOutlinePrefs();
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     const type = message?.type;
@@ -72,6 +67,14 @@
     // 这两个要问一圈子框架，回答是异步的：返回 true 把消息通道留住
     if (type === 'page.content') return replyAsync(readPage({ deep: message?.deep === true }), sendResponse);
     if (type === 'page.selection') return replyAsync(readPageSelection(), sendResponse);
+    if (type === 'page.toggleMarkdown' && IS_TOP_FRAME) return replyAsync(toggleMarkdown(), sendResponse);
+    if (type === 'page.editSource' && IS_TOP_FRAME && LOCAL_MARKDOWN &&
+        _sender.url?.split('?')[0] === chrome.runtime.getURL('markdown.html')) {
+      const source = (previewState?.pre || document.querySelector('body > pre'))?.textContent;
+      sendResponse(typeof source === 'string' && source.length <= MAX_MARKDOWN
+        ? { source, url: location.href } : { error: '无法读取完整原文，请从编辑器打开文件' });
+      return;
+    }
 
     try {
       switch (type) {
@@ -83,18 +86,6 @@
           break;
         case 'page.clearMarks':
           sendResponse({ ok: true, removed: clearMarks() });
-          break;
-        case 'page.markdown':
-          sendResponse({ ok: true, ...detectMarkdown(message) });
-          break;
-        case 'page.renderPreview':
-          sendResponse({ ok: true, ...renderPagePreview(message) });
-          break;
-        case 'page.previewState':
-          sendResponse({ ok: true, ...previewStatus() });
-          break;
-        case 'page.restorePreview':
-          sendResponse({ ok: true, ...restorePagePreview() });
           break;
         default:
           sendResponse({ ok: false, error: `未知消息：${message?.type}` });
@@ -115,94 +106,23 @@
   /* ---------------- 全局快捷键 ---------------- */
 
   const SETTINGS_KEY = 'assistant.settings';
-  const DEFAULT_OPEN_SHORTCUT = 'Ctrl+M';
-  const LEGACY_DEFAULT_SHORTCUTS = new Set(['Mod+K', 'Mod+Z', 'Mod+Shift+Z', 'Mod+Shift+K', 'Mod+/', 'Mod+0', 'Mod+P']);
+  const { effectiveShortcut, parseShortcut, shortcutMatches } = globalThis.assistantShortcut;
   const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'OS']);
+  let openCombo = parseShortcut(effectiveShortcut());
 
-  const isMac = /Mac|iPhone|iPad|iPod/.test(
-    navigator.userAgentData?.platform || navigator.platform || navigator.userAgent,
-  );
-
-  let openCombo = parseShortcut(DEFAULT_OPEN_SHORTCUT);
-
-  function parseShortcut(text) {
-    const combo = { mod: false, ctrl: false, alt: false, shift: false, meta: false, key: '' };
-    for (const raw of String(text || '').split('+')) {
-      const part = raw.trim();
-      if (!part) continue;
-      const token = part.toLowerCase();
-      if (token === 'mod') combo.mod = true;
-      else if (token === 'ctrl' || token === 'control') combo.ctrl = true;
-      else if (token === 'alt' || token === 'option') combo.alt = true;
-      else if (token === 'shift') combo.shift = true;
-      else if (token === 'meta' || token === 'cmd' || token === 'command') combo.meta = true;
-      else if (!combo.key) combo.key = part.toUpperCase();
-    }
-    return combo.key ? combo : null;
+  function applyPageSettings(settings) {
+    openCombo = parseShortcut(effectiveShortcut(settings?.shortcut));
+    applySelectionBarPref(settings?.behavior?.selectionBar);
   }
 
-  function shortcutMatches(event) {
-    if (!openCombo) return false;
-    const needCtrl = openCombo.ctrl || (openCombo.mod && !isMac);
-    const needMeta = openCombo.meta || (openCombo.mod && isMac);
-    if (event.ctrlKey !== needCtrl) return false;
-    if (event.metaKey !== needMeta) return false;
-    if (event.altKey !== openCombo.alt) return false;
-
-    const key = openCombo.key;
-    const isLetter = /^[A-Z]$/.test(key);
-    const isDigit = /^[0-9]$/.test(key);
-    const isFunction = /^F([1-9]|1[0-2])$/.test(key);
-    // 符号键的 Shift 由键盘布局决定（某些布局的 / 要按 Shift），不强制匹配
-    if ((isLetter || isDigit || isFunction) && event.shiftKey !== openCombo.shift) return false;
-
-    if (isLetter) return event.code === `Key${key}` || event.key.toUpperCase() === key;
-    if (isDigit) return event.code === `Digit${key}` || event.key === key;
-    return event.key.toUpperCase() === key;
+  try {
+    chrome.storage.local.get(SETTINGS_KEY).then(stored => applyPageSettings(stored?.[SETTINGS_KEY])).catch(() => {});
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes[SETTINGS_KEY]) applyPageSettings(changes[SETTINGS_KEY].newValue);
+    });
+  } catch {
+    /* 扩展更新后旧标签页中 storage 可能不可用，保留默认值 */
   }
-
-  function applyShortcut(value) {
-    openCombo = parseShortcut(value);
-  }
-
-  // 与 core/store.js 的 effectiveShortcut 保持一致（content script 不能 import）
-  function effectiveShortcut(shortcut) {
-    if (!shortcut || typeof shortcut.openPanel !== 'string') return DEFAULT_OPEN_SHORTCUT;
-    if (shortcut.custom === true) return shortcut.openPanel;
-    if (shortcut.custom === false) return DEFAULT_OPEN_SHORTCUT;
-    return LEGACY_DEFAULT_SHORTCUTS.has(shortcut.openPanel) ? DEFAULT_OPEN_SHORTCUT : shortcut.openPanel;
-  }
-
-  function readOpenShortcut() {
-    try {
-      chrome.storage.local
-        .get(SETTINGS_KEY)
-        .then((stored) => {
-          const settings = stored?.[SETTINGS_KEY];
-          applyShortcut(effectiveShortcut(settings?.shortcut));
-          applySelectionBarPref(settings?.behavior?.selectionBar);
-        })
-        .catch(() => {});
-    } catch {
-      /* 扩展刚更新、旧标签页里 chrome.storage 暂时不可用时，保留默认快捷键 */
-    }
-  }
-
-  function watchShortcut() {
-    try {
-      chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== 'local' || !changes[SETTINGS_KEY]) return;
-        const settings = changes[SETTINGS_KEY].newValue;
-        applyShortcut(effectiveShortcut(settings?.shortcut));
-        applySelectionBarPref(settings?.behavior?.selectionBar);
-      });
-    } catch {
-      /* 同上 */
-    }
-  }
-
-  readOpenShortcut();
-  watchShortcut();
 
   /*
    * 快捷键在页面里自己监听，设置页才能自由改键；打开侧边栏需要用户手势，
@@ -214,7 +134,7 @@
       if (!event.isTrusted) return;
       if (!openCombo || event.defaultPrevented || event.isComposing || event.repeat) return;
       if (MODIFIER_KEYS.has(event.key)) return;
-      if (!shortcutMatches(event)) return;
+      if (!shortcutMatches(openCombo, event)) return;
       event.preventDefault();
       event.stopPropagation();
       try {
@@ -1515,57 +1435,94 @@
 
   /* ---------------- Markdown 页面识别与整页预览 ---------------- */
 
-  function detectMarkdown({ fresh = false } = {}) {
-    // 正在整页预览时，页面原文被藏起来了，直接沿用渲染时的源码
-    if (previewState?.active && previewState.source) {
-      return {
-        isMarkdown: true,
-        reason: 'preview',
-        signals: 0,
-        title: document.title || '',
-        url: location.href,
-        source: previewState.source.slice(0, MAX_MARKDOWN),
-      };
+  if (IS_TOP_FRAME && LOCAL_MARKDOWN) {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', openLocalMarkdown, { once: true });
+    } else {
+      openLocalMarkdown();
     }
+  }
 
-    // 面板挂载和首次 show 会连着问两次，同一页面短时间内复用结果；手动「读取页面」传 fresh 跳过缓存
-    const cacheKey = location.href;
-    if (!fresh && markdownCache && markdownCache.key === cacheKey && Date.now() - markdownCache.at < MARKDOWN_CACHE_TTL) {
-      return markdownCache.info;
+  // Chrome 的纯文本查看器把源码放在 body > pre 中。等待完整文档，避免读到半截。
+  function openLocalMarkdown() {
+    if (!document.body || previewState || document.getElementById(PREVIEW_HOST_ID)) return;
+    if (!RAW_DOCUMENT) return;
+    void toggleMarkdown();
+  }
+
+  function toggleMarkdown() {
+    if (!previewTask) {
+      previewTask = switchMarkdown().finally(() => { previewTask = null; });
     }
+    return previewTask;
+  }
 
-    const url = location.href.split(/[?#]/)[0];
-    const byUrl = /\.(md|markdown|mdown|mkd|mdx)$/i.test(url);
+  async function switchMarkdown() {
+    if (previewState) {
+      hidePreviewHost();
+      setBarMode(false);
+      return { active: false };
+    }
+    if (document.readyState === 'loading') {
+      await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+    }
+    try {
+      const info = detectMarkdown();
+      if (!info) return showDocumentNotice('当前页不是 Markdown 原文，请先打开原始文件');
+      if (info.source.length > MAX_MARKDOWN) return showDocumentNotice('文档超过 100 万字符，已保留完整原文');
+      if (!info.source.trim()) return showDocumentNotice('这是一个空的 Markdown 文件');
+      const [{ renderDocument }, { createOutline }] = await Promise.all([
+        import(chrome.runtime.getURL('core/document.js')),
+        import(chrome.runtime.getURL('core/outline.js')),
+        pageOutline ? null : loadOutlinePrefs(),
+      ]);
+      if (location.href !== info.url || !info.pre.isConnected) return showDocumentNotice('页面已改变，请重新预览');
+      const html = renderDocument(info.source, info.url);
+      if (!html) return showDocumentNotice('没有可预览的内容，已保留原文');
+      ensurePreviewStyle();
+      ensurePreviewBar();
+      showPreviewHost(html, info.pre, createOutline);
+      setBarMode(true);
+      return { active: true };
+    } catch (error) {
+      hidePreviewHost();
+      console.warn('[MD] 预览失败', error);
+      return showDocumentNotice('Markdown 预览失败，已保留原文。请刷新重试');
+    }
+  }
+
+  function showDocumentNotice(text) {
+    ensurePreviewStyle();
+    const bar = ensurePreviewBar();
+    bar.querySelector('[data-aih-toggle]').hidden = true;
+    bar.querySelector('.aih-md-label').textContent = text;
+    bar.setAttribute('role', 'status');
+    return { ok: false, active: false, error: text };
+  }
+
+  function detectMarkdown() {
+    if (!/^(file|https?):$/.test(location.protocol)) return null;
+    // 内容必须是独立的纯文本原文。即使 URL 以 .md 结尾，也不拿普通文章的首个代码块冒充全文。
+    const pre = document.querySelector('body > pre');
+    if (!pre) return null;
+    // 真正的纯文本文件可能被浏览器或其他扩展附加控件；HTML 页面则严格检查结构。
+    if (!RAW_DOCUMENT) {
+      for (const child of document.body.childNodes) {
+        if (child === pre || child.nodeType === Node.COMMENT_NODE) continue;
+        if (child.nodeType === Node.TEXT_NODE && !child.textContent.trim()) continue;
+        if (child.id === PREVIEW_BAR_ID || child.id === OUTLINE_ID || child.id === SEL_HOST_ID) continue;
+        if (/^(SCRIPT|STYLE|LINK|META|TEMPLATE|NOSCRIPT)$/.test(child.tagName)) continue;
+        return null;
+      }
+    }
+    const source = pre.textContent || '';
+    const byUrl = /\.(md|markdown|mdown|mkd|mdx)$/i.test(location.pathname);
     const byType = /markdown/i.test(document.contentType || '');
-    const pre = document.querySelector('pre');
-    // 普通文章页会有大量 <p>/<article>，Markdown 原文页基本只有一坨文本
-    const plainPage = document.querySelectorAll('p, article, section, blockquote').length <= 2;
-
-    /*
-     * innerText 会强制整页布局，大页面上动辄几百毫秒；只在这两种情况下取：
-     *   - 有 <pre>：直接 textContent，换行天然保留
-     *   - 没有段落结构的纯文本页：内容本来就很少，innerText 很便宜，且能保留换行
-     * 普通文章页不可能是 Markdown 原文，不用再费劲取全文。
-     */
-    let source = '';
-    if (pre) source = String(pre.textContent || '').trim();
-    else if (plainPage) source = String(document.body?.innerText || document.body?.textContent || '').trim();
-    else if (byUrl || byType) source = String(document.body?.textContent || '').trim();
-
-    const signals = markdownScore(source);
-    const heuristic = plainPage && signals >= 3 && source.length > 40;
-
-    const isMarkdown = byUrl || byType || heuristic;
-    const info = {
-      isMarkdown,
-      reason: byUrl ? 'url' : byType ? 'content-type' : heuristic ? 'heuristic' : '',
-      signals,
-      title: document.title || '',
-      url: location.href,
-      source: isMarkdown ? source.slice(0, MAX_MARKDOWN) : '',
-    };
-    markdownCache = { key: cacheKey, at: Date.now(), info };
-    return info;
+    if (!byUrl && !byType) {
+      const score = markdownScore(source);
+      if (document.contentType === 'text/plain' ? score < 1 : source.length <= 40 || score < 3) return null;
+    }
+    return { source, url: location.href, pre };
   }
 
   function markdownScore(text) {
@@ -1584,86 +1541,31 @@
     return signals.size;
   }
 
-  /** 把渲染好的 HTML 覆盖到页面上；原文只是隐藏，随时可以切回去 */
-  function renderPagePreview({ html, source, title } = {}) {
-    const markup = String(html ?? '');
-    if (!markup) return { rendered: false, active: false, error: '没有可预览的内容' };
-
-    ensurePreviewStyle();
-    ensurePreviewBar();
-    // 重新渲染时先卸掉旧的一份，避免页面上叠出两个预览 host
-    if (previewState?.host) hidePreviewHost();
-    previewState = {
-      html: markup,
-      source: String(source ?? ''),
-      title: title || document.title || '',
-      host: null,
-      hidden: [],
-      active: false,
-    };
-
-    showPreviewHost();
-    setBarMode(true);
-    notifyPanel();
-    return { rendered: true, active: true, title: previewState.title };
-  }
-
-  function showPreviewHost() {
-    if (!previewState || previewState.host) return;
-
+  function showPreviewHost(html, pre, createOutline) {
     const host = document.createElement('div');
     host.id = PREVIEW_HOST_ID;
-    host.innerHTML = `<article class="aih-md-article">${previewState.html}</article>`;
-
-    const hidden = [];
-    for (const child of Array.from(document.body.children)) {
-      if (child === host || child.id === PREVIEW_BAR_ID || child.id === OUTLINE_ID) continue;
-      if (/^(SCRIPT|STYLE|LINK|META|TEMPLATE|NOSCRIPT)$/.test(child.tagName)) continue;
-      hidden.push([child, child.style.display]);
-      child.style.display = 'none';
-    }
-
+    host.innerHTML = `<article class="aih-md-article">${html}</article>`;
+    previewState = { host, pre, display: pre.style.display };
+    pre.style.display = 'none';
     document.body.append(host);
-    previewState.host = host;
-    previewState.hidden = hidden;
-    previewState.active = true;
-    syncPageOutline();
-    window.scrollTo({ top: 0, behavior: 'auto' });
+    if (!pageOutline) initPageOutline(createOutline);
+    pageOutline.sync(host.querySelector('.aih-md-article'));
+    refreshOutline();
+    // 文件链接中的章节在 Chrome 第一次定位时尚未渲染，挂载后再定位一次。
+    let anchor = null;
+    if (location.hash) {
+      try { anchor = document.getElementById(decodeURIComponent(location.hash.slice(1))); } catch { /* 非法转义 */ }
+    }
+    if (anchor && host.contains(anchor)) anchor.scrollIntoView();
+    else window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
   function hidePreviewHost() {
-    if (!previewState?.host) return false;
+    if (!previewState) return;
     previewState.host.remove();
-    for (const [el, display] of previewState.hidden) el.style.display = display;
-    previewState.host = null;
-    previewState.hidden = [];
-    previewState.active = false;
-    hidePageOutline();
-    return true;
-  }
-
-  /** 切回原文，但保留浮动条，方便再切回来 */
-  function restorePagePreview() {
-    const restored = hidePreviewHost();
-    setBarMode(false);
-    notifyPanel();
-    return { restored, active: false };
-  }
-
-  /** 浮动条上的开关：预览 ⇄ 原文 */
-  function togglePagePreview() {
-    if (!previewState?.html) return { rendered: false, active: false, error: '没有可预览的内容' };
-
-    if (previewState.active) {
-      hidePreviewHost();
-      setBarMode(false);
-    } else {
-      showPreviewHost();
-      setBarMode(true);
-    }
-
-    notifyPanel();
-    return { rendered: Boolean(previewState.active), active: Boolean(previewState.active) };
+    previewState.pre.style.display = previewState.display;
+    previewState = null;
+    pageOutline?.hide();
   }
 
   function ensurePreviewBar() {
@@ -1678,7 +1580,24 @@
       <button type="button" class="aih-md-btn" data-aih-toggle>预览</button>
       <button type="button" class="aih-md-close" data-aih-close title="关闭">✕</button>
     `;
-    bar.querySelector('[data-aih-toggle]').addEventListener('click', () => togglePagePreview());
+    bar.querySelector('[data-aih-toggle]').addEventListener('click', () => toggleMarkdown());
+    if (LOCAL_MARKDOWN) {
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'aih-md-btn';
+      edit.textContent = '编辑';
+      edit.title = '在独立标签页编辑，首次保存需要选择原文件';
+      edit.addEventListener('click', async event => {
+        if (!event.isTrusted) return;
+        try {
+          const result = await chrome.runtime.sendMessage({ type: 'markdown.editLocal' });
+          if (!result?.ok) throw new Error();
+        } catch {
+          bar.querySelector('.aih-md-label').textContent = '请刷新后重试';
+        }
+      });
+      bar.querySelector('[data-aih-close]').before(edit);
+    }
     bar.querySelector('[data-aih-close]').addEventListener('click', () => closePreviewBar());
     document.body.append(bar);
     return bar;
@@ -1688,152 +1607,79 @@
     const bar = document.getElementById(PREVIEW_BAR_ID);
     if (!bar) return;
     bar.dataset.mode = active ? 'preview' : 'idle';
+    bar.removeAttribute('role');
+    bar.querySelector('.aih-md-label').textContent = 'MD 预览';
     const button = bar.querySelector('[data-aih-toggle]');
-    if (button) button.textContent = active ? '还原原文' : '预览';
+    if (button) {
+      button.hidden = false;
+      button.textContent = active ? '还原原文' : '预览';
+    }
   }
 
   function closePreviewBar() {
     hidePreviewHost();
-    hidePageOutline();
     document.getElementById(PREVIEW_BAR_ID)?.remove();
-    if (previewState) previewState.active = false;
-    notifyPanel();
-    return { closed: true, active: false };
-  }
-
-  function previewStatus() {
-    return {
-      active: Boolean(previewState?.active),
-      hasSource: Boolean(previewState?.html),
-    };
   }
 
   /* ---------------- 整页预览的悬浮大纲 ---------------- */
 
-  function loadOutlinePrefs() {
+  // 仅在首次打开 MD 时读取位置，普通页面不再进行这次 IPC。
+  async function loadOutlinePrefs() {
     try {
-      chrome.storage.local.get(OUTLINE_STORAGE_KEY, (result) => {
-        const saved = result?.[OUTLINE_STORAGE_KEY];
-        if (saved && typeof saved === 'object') {
-          if (Number.isFinite(Number(saved.right))) outlinePrefs.right = Number(saved.right);
-          if (Number.isFinite(Number(saved.top))) outlinePrefs.top = Number(saved.top);
-          outlinePrefs.collapsed = Boolean(saved.collapsed);
-        }
-        outlinePrefsLoaded = true;
-        if (pageOutline) applyOutlineState();
-      });
-    } catch {
-      outlinePrefsLoaded = true;
-    }
+      const saved = (await chrome.storage.local.get(OUTLINE_STORAGE_KEY))?.[OUTLINE_STORAGE_KEY];
+      if (saved?.right != null && Number.isFinite(+saved.right)) outlinePrefs.right = +saved.right;
+      if (saved?.top != null && Number.isFinite(+saved.top)) outlinePrefs.top = +saved.top;
+      outlinePrefs.collapsed = Boolean(saved?.collapsed);
+    } catch { /* 存储不可用时使用默认位置 */ }
   }
 
   function saveOutlinePrefs() {
-    if (!outlinePrefsLoaded) return;
     clearTimeout(outlineSaveTimer);
-    outlineSaveTimer = setTimeout(() => {
-      try {
-        const pending = chrome.storage.local.set({
-          [OUTLINE_STORAGE_KEY]: {
-            right: outlinePrefs.right,
-            top: outlinePrefs.top,
-            collapsed: outlinePrefs.collapsed,
-          },
-        });
-        if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-      } catch {
-        /* 存储不可用时只丢失位置记忆，不影响大纲本身 */
-      }
+    outlineSaveTimer = setTimeout(async () => {
+      try { await chrome.storage.local.set({ [OUTLINE_STORAGE_KEY]: outlinePrefs }); }
+      catch { /* 扩展重载时只丢失位置记忆 */ }
     }, 250);
   }
 
-  function ensurePageOutline() {
-    if (pageOutline) return pageOutline;
-
-    const root = document.createElement('div');
-    root.id = OUTLINE_ID;
-    root.hidden = true;
-    root.dataset.collapsed = String(Boolean(outlinePrefs.collapsed));
-    root.innerHTML = `
-      <div class="aih-ol-panel">
-        <div class="aih-ol-head">
-          <svg class="aih-ol-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h9M3 6h.01M3 12h.01M3 18h.01"/></svg>
-          <span class="aih-ol-label">大纲</span>
-          <span class="aih-ol-count"></span>
-          <button type="button" class="aih-ol-collapse" title="收起大纲" aria-label="收起大纲">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
-          </button>
-        </div>
-        <div class="aih-ol-body"></div>
-      </div>
-      <button type="button" class="aih-ol-toggle" title="展开大纲" aria-label="展开大纲">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h9M3 6h.01M3 12h.01M3 18h.01"/></svg>
-      </button>
-    `;
-    document.body.append(root);
-
-    const api = {
-      root,
-      panel: root.querySelector('.aih-ol-panel'),
-      head: root.querySelector('.aih-ol-head'),
-      body: root.querySelector('.aih-ol-body'),
-      count: root.querySelector('.aih-ol-count'),
-      toggle: root.querySelector('.aih-ol-toggle'),
-      items: [],
-      active: null,
-      collapsed: Boolean(outlinePrefs.collapsed),
-      drag: null,
-    };
-    pageOutline = api;
-
-    api.toggle.setAttribute('aria-expanded', String(!api.collapsed));
-    root.querySelector('.aih-ol-collapse').addEventListener('click', () => setOutlineCollapsed(true));
-    api.toggle.addEventListener('click', () => setOutlineCollapsed(false));
-    api.head.addEventListener('pointerdown', (event) => startOutlineDrag(event, api));
-    api.head.addEventListener('dblclick', (event) => {
-      if (!event.target.closest('button')) setOutlineCollapsed(true);
-    });
-
-    window.addEventListener(
-      'scroll',
-      () => {
-        if (isOutlineVisible()) scheduleOutlineSpy();
+  function initPageOutline(createOutline) {
+    pageOutline = createOutline({
+      page: true, viewport: window,
+      onCollapse(value) {
+        outlinePrefs.collapsed = value;
+        refreshOutline();
+        saveOutlinePrefs();
       },
-      { passive: true },
-    );
-    window.addEventListener('resize', () => {
-      if (!isOutlineVisible()) return;
-      applyOutlineSize();
-      placeOutline();
-      spyOutline();
+      onMove(rect, dx, dy) {
+        outlinePrefs.right = window.innerWidth - rect.right - dx;
+        outlinePrefs.top = rect.top + dy;
+        placeOutline();
+      },
+      onCommit() {
+        const rect = pageOutline.root.getBoundingClientRect();
+        outlinePrefs.right = window.innerWidth - rect.right;
+        outlinePrefs.top = rect.top;
+        saveOutlinePrefs();
+      },
     });
-
-    return api;
+    pageOutline.root.id = OUTLINE_ID;
+    document.body.append(pageOutline.root);
+    window.addEventListener('resize', refreshOutline);
+    window.addEventListener('scroll', () => {
+      if (pageOutline.root.hidden || outlineSpyFrame) return;
+      outlineSpyFrame = requestAnimationFrame(() => {
+        outlineSpyFrame = 0;
+        pageOutline.spy();
+      });
+    }, { passive: true });
   }
 
-  function isOutlineVisible() {
-    return Boolean(pageOutline && pageOutline.root.isConnected && !pageOutline.root.hidden);
-  }
-
-  function applyOutlineState() {
-    const api = pageOutline;
-    if (!api) return;
-    api.collapsed = Boolean(outlinePrefs.collapsed);
-    api.root.dataset.collapsed = String(api.collapsed);
-    api.toggle.setAttribute('aria-expanded', String(!api.collapsed));
-    applyOutlineSize();
-    placeOutline();
-    spyOutline();
-  }
-
-  function applyOutlineSize() {
-    const api = pageOutline;
-    if (!api || api.root.hidden) return;
-    if (api.collapsed) {
-      api.panel.style.maxHeight = '';
-      return;
-    }
+  function refreshOutline() {
+    if (pageOutline.root.hidden) return;
+    pageOutline.setCollapsed(outlinePrefs.collapsed);
     const room = Math.max(180, Math.min(window.innerHeight - 96, 560));
-    api.panel.style.maxHeight = `${room}px`;
+    pageOutline.panel.style.maxHeight = outlinePrefs.collapsed ? '' : room + 'px';
+    placeOutline();
+    pageOutline.spy();
   }
 
   function placeOutline() {
@@ -1849,226 +1695,9 @@
     api.root.style.top = `${Math.round(top)}px`;
   }
 
-  /** 把当前实际显示的位置记为新的期望位置（拖动结束时调用） */
-  function commitOutlinePosition() {
-    const api = pageOutline;
-    if (!api || api.root.hidden) return;
-    const rect = api.root.getBoundingClientRect();
-    outlinePrefs.right = window.innerWidth - rect.right;
-    outlinePrefs.top = rect.top;
-  }
-
-  function setOutlineCollapsed(next) {
-    const api = pageOutline;
-    if (!api) return;
-    api.collapsed = Boolean(next);
-    api.root.dataset.collapsed = String(api.collapsed);
-    api.toggle.setAttribute('aria-expanded', String(!api.collapsed));
-    outlinePrefs.collapsed = api.collapsed;
-    applyOutlineSize();
-    placeOutline();
-    if (!api.collapsed) spyOutline();
-    saveOutlinePrefs();
-  }
-
-  function syncPageOutline() {
-    const headings = collectOutlineHeadings();
-    const api = ensurePageOutline();
-    if (!headings.length) {
-      api.root.hidden = true;
-      api.items = [];
-      api.body.replaceChildren();
-      api.count.textContent = '';
-      return;
-    }
-
-    const unchanged =
-      headings.length === api.items.length && headings.every((heading, index) => heading === api.items[index].heading);
-    if (!unchanged) {
-      const levels = headings.map((heading) => Number(heading.tagName.slice(1)));
-      const minLevel = Math.min(...levels);
-      api.body.replaceChildren();
-      api.items = headings.map((heading, index) => {
-        const node = document.createElement('button');
-        node.type = 'button';
-        node.className = 'aih-ol-item';
-        node.dataset.level = String(levels[index]);
-        node.style.paddingLeft = `${10 + Math.min(4, levels[index] - minLevel) * 12}px`;
-        node.title = heading.textContent.trim();
-        const text = document.createElement('span');
-        text.className = 'aih-ol-text';
-        text.textContent = heading.textContent.trim();
-        node.append(text);
-        node.addEventListener('click', () => jumpToHeading(heading));
-        api.body.append(node);
-        return { node, heading };
-      });
-      api.count.textContent = String(api.items.length);
-      api.active = null;
-      api.body.scrollTop = 0;
-    }
-
-    api.root.hidden = false;
-    api.collapsed = Boolean(outlinePrefs.collapsed);
-    api.root.dataset.collapsed = String(api.collapsed);
-    api.toggle.setAttribute('aria-expanded', String(!api.collapsed));
-    applyOutlineSize();
-    placeOutline();
-    spyOutline();
-  }
-
-  function hidePageOutline() {
-    if (!pageOutline) return;
-    endOutlineDrag();
-    pageOutline.root.hidden = true;
-    pageOutline.root.classList.remove('is-dragging');
-  }
-
-  function collectOutlineHeadings() {
-    const host = document.getElementById(PREVIEW_HOST_ID);
-    const scope = host?.querySelector('.aih-md-article');
-    if (!scope) return [];
-    return Array.from(scope.querySelectorAll('h1, h2, h3, h4, h5, h6')).filter((heading) => heading.textContent.trim());
-  }
-
-  function jumpToHeading(heading) {
-    outlineJumpLock = performance.now() + 700;
-    setActiveOutline(heading);
-    const rect = heading.getBoundingClientRect();
-    const top = window.scrollY + rect.top - 28;
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    window.scrollTo({ top: Math.max(0, top), behavior: reduce ? 'auto' : 'smooth' });
-  }
-
-  function scheduleOutlineSpy() {
-    if (outlineSpyFrame) return;
-    outlineSpyFrame = requestAnimationFrame(() => {
-      outlineSpyFrame = 0;
-      spyOutline();
-    });
-  }
-
-  function spyOutline() {
-    const api = pageOutline;
-    if (!api || !isOutlineVisible() || !api.items.length) return;
-    // 刚点了目录：等平滑滚动结束再交回给滚动监听
-    if (performance.now() < outlineJumpLock) return;
-
-    let index = 0;
-    const doc = document.documentElement;
-    if (window.scrollY + window.innerHeight >= doc.scrollHeight - 2) {
-      index = api.items.length - 1;
-    } else {
-      const line = 28;
-      for (let i = 0; i < api.items.length; i += 1) {
-        if (api.items[i].heading.getBoundingClientRect().top <= line) index = i;
-        else break;
-      }
-    }
-
-    setActiveOutline(api.items[index].heading);
-  }
-
-  function setActiveOutline(heading) {
-    const api = pageOutline;
-    if (!api || !heading || heading === api.active) return;
-    api.active = heading;
-    for (const item of api.items) {
-      const on = item.heading === api.active;
-      item.node.classList.toggle('is-active', on);
-      if (on) item.node.setAttribute('aria-current', 'true');
-      else item.node.removeAttribute('aria-current');
-    }
-
-    if (api.collapsed) return;
-    const current = api.items.find((item) => item.heading === heading);
-    if (!current) return;
-    const bodyRect = api.body.getBoundingClientRect();
-    const nodeRect = current.node.getBoundingClientRect();
-    if (nodeRect.top < bodyRect.top) api.body.scrollTop -= bodyRect.top - nodeRect.top;
-    else if (nodeRect.bottom > bodyRect.bottom) api.body.scrollTop += nodeRect.bottom - bodyRect.bottom;
-  }
-
-  function startOutlineDrag(event, api) {
-    if (event.target.closest('button')) return;
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    if (api.root.hidden) return;
-
-    event.preventDefault();
-    // 从当前实际显示的位置开始拖，避免窄窗口下被临时夹取后出现死区
-    const rect = api.root.getBoundingClientRect();
-    api.drag = {
-      pointerId: event.pointerId,
-      clientX: event.clientX,
-      clientY: event.clientY,
-      right: window.innerWidth - rect.right,
-      top: rect.top,
-      moved: false,
-    };
-    api.root.classList.add('is-dragging');
-    try {
-      api.head.setPointerCapture(event.pointerId);
-    } catch {
-      /* 指针已失效时仍能拖，只是移出窗口会断 */
-    }
-    window.addEventListener('pointermove', onOutlineDragMove);
-    window.addEventListener('pointerup', onOutlineDragEnd);
-    window.addEventListener('pointercancel', onOutlineDragEnd);
-  }
-
-  function onOutlineDragMove(event) {
-    const api = pageOutline;
-    if (!api?.drag || event.pointerId !== api.drag.pointerId) return;
-    const dx = event.clientX - api.drag.clientX;
-    const dy = event.clientY - api.drag.clientY;
-    if (!api.drag.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
-    api.drag.moved = true;
-    // 往右拖 → 离右边缘更近；placeOutline() 会夹回视口内
-    outlinePrefs.right = api.drag.right - dx;
-    outlinePrefs.top = api.drag.top + dy;
-    placeOutline();
-  }
-
-  function onOutlineDragEnd(event) {
-    const api = pageOutline;
-    if (!api?.drag || event.pointerId !== api.drag.pointerId) return;
-    const moved = api.drag.moved;
-    endOutlineDrag();
-    if (moved) {
-      commitOutlinePosition();
-      saveOutlinePrefs();
-    }
-  }
-
-  function endOutlineDrag() {
-    const api = pageOutline;
-    if (!api?.drag) return;
-    const pointerId = api.drag.pointerId;
-    api.drag = null;
-    api.root.classList.remove('is-dragging');
-    window.removeEventListener('pointermove', onOutlineDragMove);
-    window.removeEventListener('pointerup', onOutlineDragEnd);
-    window.removeEventListener('pointercancel', onOutlineDragEnd);
-    try {
-      api.head.releasePointerCapture(pointerId);
-    } catch {
-      /* ignore */
-    }
-  }
-
   function clampNumber(value, min, max) {
     const number = Number.isFinite(Number(value)) ? Number(value) : min;
     return Math.min(Math.max(number, min), Math.max(min, max));
-  }
-
-  /** 面板如果开着，把状态同步过去，按钮文案才能跟着变 */
-  function notifyPanel() {
-    try {
-      const result = chrome.runtime.sendMessage({ type: 'page.preview-changed', active: Boolean(previewState?.active) });
-      if (result && typeof result.catch === 'function') result.catch(() => {});
-    } catch {
-      /* 没有接收方时忽略 */
-    }
   }
 
   function ensurePreviewStyle() {
@@ -2087,7 +1716,8 @@
         font: 16px/1.8 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
         -webkit-font-smoothing: antialiased;
       }
-      #${PREVIEW_HOST_ID} .aih-md-article { max-width: 780px; margin: 0 auto; }
+      #${PREVIEW_HOST_ID} .aih-md-article { max-width: 780px; margin: 0 auto; overflow-wrap: anywhere; }
+      #${PREVIEW_HOST_ID} :is(h1,h2,h3,h4,h5,h6) { scroll-margin-top: 64px; }
       #${PREVIEW_HOST_ID} h1 { margin: 30px 0 14px; font-size: 30px; line-height: 1.35; }
       #${PREVIEW_HOST_ID} h2 { margin: 26px 0 12px; font-size: 23px; line-height: 1.4; }
       #${PREVIEW_HOST_ID} h3 { margin: 22px 0 10px; font-size: 18px; }

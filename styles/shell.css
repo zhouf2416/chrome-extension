@@ -181,13 +181,6 @@
   background: var(--surface);
 }
 
-.module-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--gap-2);
-  flex-wrap: wrap;
-}
-
 /* ---------- 组件 ---------- */
 .btn {
   display: inline-flex;

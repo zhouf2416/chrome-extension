@@ -1,6 +1,7 @@
 /** options.js —— 设置页：连接参数 + 默认服务 + 快捷键 */
 
-import { DEFAULT_OPEN_SHORTCUT, effectiveShortcut, getSettings, onSettingsChange, saveSettings } from './core/store.js';
+import { getSettings, onSettingsChange, saveSettings } from './core/store.js';
+import './core/shortcut.js';
 import * as hub from './core/hub.js';
 
 const els = {
@@ -19,9 +20,12 @@ const els = {
   shortcutClear: document.getElementById('shortcut-clear'),
   shortcutHint: document.getElementById('shortcut-hint'),
   selectionBar: document.getElementById('selection-bar'),
+  fileAccessStatus: document.getElementById('file-access-status'),
+  checkFileAccess: document.getElementById('check-file-access'),
+  openExtensionDetails: document.getElementById('open-extension-details'),
 };
 
-const SHORTCUT_DEFAULT = DEFAULT_OPEN_SHORTCUT;
+const { defaultKey: SHORTCUT_DEFAULT, isMac: IS_MAC, effectiveShortcut } = globalThis.assistantShortcut;
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'OS']);
 // 这些组合被浏览器或系统占用，拦下来会影响关标签页、开新窗口等基本操作
 const RESERVED_SHORTCUTS = new Set([
@@ -37,13 +41,7 @@ const RESERVED_SHORTCUTS = new Set([
   'Mod+Q',
   'Mod+Shift+Q',
   'Alt+F4',
-  'F5',
-  'F11',
-  'F12',
 ]);
-const IS_MAC = /Mac|iPhone|iPad|iPod/.test(
-  navigator.userAgentData?.platform || navigator.platform || navigator.userAgent,
-);
 
 let shortcutValue = SHORTCUT_DEFAULT;
 let recording = false;
@@ -165,8 +163,6 @@ function onShortcutKeyDown(event) {
   void saveShortcut(value);
 }
 
-let services = [];
-
 function setStatus(message, tone = '') {
   els.status.textContent = message;
   els.status.dataset.tone = tone;
@@ -185,10 +181,10 @@ function fillSelect(select, items, current, emptyLabel) {
 }
 
 async function loadServices() {
+  let services = [];
   try {
     services = await hub.listServices();
   } catch (error) {
-    services = [];
     setStatus(
       error?.code === 'hub_auth'
         ? 'AI Hub 需要访问令牌：填入令牌后点「保存并检测」'
@@ -220,7 +216,7 @@ async function loadSettings() {
   renderShortcut();
 }
 
-async function collect() {
+function collect() {
   return {
     hub: {
       baseUrl: els.baseUrl.value.trim() || 'http://127.0.0.1:3010',
@@ -237,8 +233,7 @@ async function collect() {
 els.save.addEventListener('click', async () => {
   setStatus('保存中…');
   try {
-    const patch = await collect();
-    await saveSettings(patch);
+    await saveSettings(collect());
     const info = await hub.health();
     setStatus(`已连接 AI Hub ${info.version ?? ''}（端口 ${info.port ?? 3010}）`, 'ok');
     await loadServices();
@@ -293,6 +288,35 @@ els.selectionBar.addEventListener('change', async () => {
     setStatus(error?.message || '保存失败', 'error');
   }
 });
+
+// 文件网址权限由 Chrome 管理，返回设置页时重新读取，不写入助手配置。
+function showFileAccessStatus(text, tone = '') {
+  els.fileAccessStatus.textContent = text;
+  els.fileAccessStatus.dataset.tone = tone;
+}
+
+function checkFileAccess() {
+  const failed = () => showFileAccessStatus('无法检测，请到扩展详情确认权限。', 'error');
+  try {
+    chrome.extension.isAllowedFileSchemeAccess((allowed) => {
+      if (chrome.runtime.lastError || typeof allowed !== 'boolean') return failed();
+      showFileAccessStatus(allowed ? '已允许访问文件网址' : '尚未允许访问文件网址', allowed ? 'ok' : '');
+    });
+  } catch {
+    failed();
+  }
+}
+
+els.openExtensionDetails.addEventListener('click', async () => {
+  try {
+    await chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
+  } catch {
+    showFileAccessStatus('请在地址栏打开 chrome://extensions，找到本扩展并点击「详情」。', 'error');
+  }
+});
+els.checkFileAccess.addEventListener('click', checkFileAccess);
+window.addEventListener('focus', checkFileAccess);
+checkFileAccess();
 
 // 网页上点工具栏的 ✕ 也会写同一个开关，设置页跟着同步
 onSettingsChange((settings) => {

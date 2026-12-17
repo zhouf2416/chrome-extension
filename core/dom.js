@@ -2,52 +2,31 @@
 
 /** 建元素：h('div', { class: 'x', onclick: fn }, '文本', 子元素) */
 export function h(tag, props = {}, ...children) {
-  const el = document.createElement(tag);
+  return populate(document.createElement(tag), props, children);
+}
+
+export function svgEl(tag, props = {}, ...children) {
+  return populate(document.createElementNS('http://www.w3.org/2000/svg', tag), props, children);
+}
+
+function populate(el, props, children) {
   for (const [key, value] of Object.entries(props ?? {})) {
     if (value == null || value === false) continue;
-    if (key === 'class') el.className = value;
-    else if (key === 'dataset') Object.assign(el.dataset, value);
+    if (key === 'dataset') Object.assign(el.dataset, value);
     else if (key === 'style' && typeof value === 'object') Object.assign(el.style, value);
-    else if (key === 'html') el.innerHTML = value;
     else if (key.startsWith('on') && typeof value === 'function') {
       el.addEventListener(key.slice(2).toLowerCase(), value);
     } else el.setAttribute(key, value === true ? '' : String(value));
   }
-  appendChildren(el, children);
-  return el;
-}
-
-function appendChildren(el, children) {
   for (const child of children.flat(Infinity)) {
     if (child == null || child === false) continue;
     el.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
+  return el;
 }
 
 export function clear(el) {
   el.replaceChildren();
-}
-
-/**
- * 建 SVG 元素：必须走 createElementNS，用 h('svg') 建出来的是 HTMLUnknownElement，
- * 浏览器不会渲染。用法同 h()：svgEl('svg', {...}, svgEl('path', { d: '...' }))
- */
-export function svgEl(tag, props = {}, ...children) {
-  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [key, value] of Object.entries(props ?? {})) {
-    if (value == null || value === false) continue;
-    if (key === 'class') el.setAttribute('class', value);
-    else if (key === 'dataset') Object.assign(el.dataset, value);
-    else if (key.startsWith('on') && typeof value === 'function') {
-      el.addEventListener(key.slice(2).toLowerCase(), value);
-    } else el.setAttribute(key, value === true ? '' : String(value));
-  }
-  appendChildren(el, children);
-  return el;
-}
-
-export function text(value) {
-  return document.createTextNode(String(value ?? ''));
 }
 
 export function escapeHtml(value) {

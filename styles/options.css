@@ -78,6 +78,16 @@ body {
   color: var(--danger);
 }
 
+.file-access-intro {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: var(--fs-base);
+}
+
+.row #file-access-status {
+  margin: 0;
+}
+
 .hint {
   color: var(--text-faint);
   font-size: var(--fs-xs);
@@ -97,6 +107,10 @@ body {
   background: var(--surface-2);
   font-family: var(--mono);
   font-size: 12px;
+}
+
+.file-access-steps {
+  margin-top: 12px;
 }
 
 kbd {

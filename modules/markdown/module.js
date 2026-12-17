@@ -1,17 +1,9 @@
-/**
- * modules/markdown/module.js ——「MD 预览」
- *
- * 三件事：
- *   1. 草稿本：左边写，右边实时渲染，草稿自动存 chrome.storage。
- *   2. 大纲目录：预览区右上角浮着一个可拖动的小目录，按标题层级缩进，
- *      滚动时自动高亮当前位置，点一下跳到对应标题；可收起，
- *      位置和展开状态都记在 chrome.storage 里。
- *   3. 页面识别：如果当前标签页本身就是 Markdown 原文（.md 链接、text/markdown，
- *      或整页只有一坨带 Markdown 特征的文本），自动把它载进来；还能一键
- *      把渲染结果覆盖到页面上看，随时还原。
- */
+/** 独立 Markdown 编辑器：仅临时内容自动恢复，磁盘文件只由用户显式保存。 */
 
-import { h, clear, renderMarkdown, toast, copyText, debounce } from '../../core/dom.js';
+import { h, clear, toast, copyText, debounce } from '../../core/dom.js';
+import { createOutline } from '../../core/outline.js';
+import { renderDocument } from '../../core/document.js';
+import { openFile, saveFile } from './files.js';
 
 const DRAFT_KEY = 'markdown.draft';
 const VIEW_KEY = 'markdown.view';
@@ -21,17 +13,6 @@ const OUTLINE_KEY = 'markdown.outline';
 const OUTLINE_MARGIN = 8;
 const OUTLINE_MAX_H = 420;
 const OUTLINE_MIN_H = 80;
-const DRAG_THRESHOLD = 3;
-
-const REASON_LABEL = {
-  url: '.md 链接',
-  'content-type': 'text/markdown',
-  heuristic: '正文特征',
-  preview: '正在页面预览',
-};
-
-// 整个面板只会挂载一次模块，监听器用一个模块级开关保证只注册一次
-let previewListenerBound = false;
 
 const SAMPLE = [
   '# Markdown 预览',
@@ -71,20 +52,21 @@ export default {
     const state = {
       text: '',
       view: 'split',
-      pageUrl: '',
-      pageSource: '',
-      pageActive: false, // 页面是否处于 MD 预览状态
-      noteButton: null,
-      noteKind: '',
       outline: null, // 位置 / 收起状态，null 表示还没从存储读到
     };
 
-    let detecting = false;
+    let draftRevision = 0;
+    let saveTimer = 0;
+    let file = null;
+    let detached = Boolean(ctx.readOriginal || ctx.detached);
+    let busy = false;
+    let recoveryPending = false;
+    const dirty = () => detached ? state.text !== (file?.text ?? '') : recoveryPending;
 
     /* ---------------- 结构 ---------------- */
 
     const viewButtons = new Map();
-    const segmented = h('div', { class: 'segmented', role: 'tablist' });
+    const segmented = h('div', { class: 'segmented', role: 'tablist', 'aria-label': '切换视图' });
     for (const [id, label] of [
       ['edit', '编辑'],
       ['split', '分屏'],
@@ -95,40 +77,55 @@ export default {
       segmented.append(button);
     }
 
-    const pageBtn = h('button', { class: 'md-action md-action-strong', type: 'button', onclick: () => togglePagePreview() }, '页面预览');
-    const readBtn = h('button', { class: 'md-action', type: 'button', title: '读取当前标签页的 Markdown 原文', onclick: () => detectPage({ force: true }) }, '读取页面');
-    const grabBtn = h('button', { class: 'md-action', type: 'button', title: '取当前网页选中的文字', onclick: grabSelection }, '取选中');
     const copyBtn = h('button', { class: 'md-action', type: 'button', title: '复制渲染后的 HTML', onclick: copyHtml }, '复制 HTML');
-    const downloadBtn = h('button', { class: 'md-action', type: 'button', title: '下载 .md 文件', onclick: download }, '下载');
-    const clearBtn = h('button', { class: 'md-action', type: 'button', title: '清空草稿', onclick: clearAll }, '清空');
+    const downloadBtn = h('button', { class: 'md-action', type: 'button', title: '下载为新的 Markdown 文件', onclick: download }, '下载副本');
+    const title = h('strong', { class: 'md-title' }, 'Markdown 编辑器');
+    const action = (label, hint, run, primary = false) => h('button', {
+      class: primary ? 'md-action md-download' : 'md-action', type: 'button', title: hint, onclick: run,
+    }, label);
+    const clearBtn = h('button', { class: 'md-action', type: 'button', title: '清空编辑器内容', onclick: clearAll }, '清空');
 
     const head = h(
       'div',
       { class: 'md-head' },
+      title,
       segmented,
-      h('div', { class: 'md-actions' }, pageBtn, readBtn, grabBtn, copyBtn, downloadBtn, clearBtn),
+      h('div', { class: 'md-actions' },
+        action('打开', '选择本地 Markdown 文件', () => runFileAction('open')),
+        clearBtn, copyBtn, downloadBtn,
+        action('另存为', '另存为 (Ctrl+Shift+S)', () => runFileAction('as')),
+        action('保存', '保存 (Ctrl+S)', () => runFileAction('save'), true)),
     );
-
-    const note = h('div', { class: 'md-note', hidden: true });
 
     const editor = h('textarea', {
       class: 'md-editor',
-      placeholder: '# 在这里写 Markdown\n\n左侧输入，下方实时预览。\n打开一个 .md 链接时，会自动把页面内容读进来。',
+      'aria-label': 'Markdown 源码',
+      placeholder: '# 在这里写 Markdown\n\n也可以粘贴内容，或点击「打开」选择本地文件。',
       spellcheck: 'false',
-      oninput: onInput,
+      oninput: () => onInput(),
     });
 
     const preview = h('div', { class: 'md-preview md' });
+    preview.addEventListener('click', (event) => {
+      const hash = event.target.closest('a[href^="#"]')?.hash;
+      if (!hash) return;
+      event.preventDefault();
+      let id;
+      try { id = decodeURIComponent(hash.slice(1)); } catch { return; }
+      outline.jumpToId(id);
+    });
     const previewWrap = h('div', { class: 'md-preview-wrap' }, preview);
     const outline = buildOutline();
     previewWrap.append(outline.layer);
     const panes = h('div', { class: 'md-panes', dataset: { view: 'split' } }, editor, previewWrap);
 
     const stats = h('span', { class: 'md-stats' }, '0 行 · 0 字');
-    const saveState = h('span', { class: 'md-save' }, '');
+    const saveState = h('span', { class: 'md-save', role: 'status' }, '正在恢复编辑内容…');
     const foot = h('div', { class: 'md-foot' }, stats, saveState);
 
-    root.append(head, note, panes, foot);
+    editor.readOnly = true;
+    head.inert = true;
+    root.append(head, panes, foot);
 
     /* ---------------- 渲染 ---------------- */
 
@@ -145,7 +142,7 @@ export default {
             'div',
             { class: 'empty' },
             h('strong', {}, '还没有内容'),
-            h('span', {}, '直接写，打开 .md 链接会自动读取，也可以载入示例。'),
+            h('span', {}, '切换到编辑或分屏视图输入内容，也可以载入示例。'),
             h('button', { class: 'chip', type: 'button', onclick: loadSample }, '载入示例'),
           ),
         );
@@ -153,7 +150,11 @@ export default {
         return;
       }
 
-      preview.innerHTML = renderMarkdown(source);
+      try {
+        preview.innerHTML = renderDocument(source, file?.url);
+      } catch {
+        preview.append(h('div', { class: 'banner', dataset: { tone: 'error' } }, '渲染失败，以下为完整原文。'), h('pre', {}, source));
+      }
       outline.sync();
     }
 
@@ -162,41 +163,121 @@ export default {
       stats.textContent = `${lines} 行 · ${state.text.length} 字`;
     }
 
-    function onInput() {
+    function onInput(immediate = false) {
+      if (editor.readOnly) return;
       state.text = editor.value;
-      saveState.textContent = '未保存';
+      draftRevision++;
+      if (detached) updateFileStatus();
+      else {
+        recoveryPending = true;
+        saveState.textContent = '未保存';
+      }
       updateStats();
-      renderSoon();
-      saveSoon();
+      if (immediate) renderPreview();
+      else renderSoon();
+      if (!detached) {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(persistNow, 500);
+      }
     }
+
+    function updateFileStatus() {
+      const name = file?.name || '未命名.md';
+      title.textContent = `${dirty() ? '● ' : ''}${name}`;
+      title.title = name;
+      document.title = `${title.textContent} · Markdown 编辑器`;
+      saveState.dataset.tone = '';
+      saveState.textContent = [dirty() ? '未保存' : '', file?.handle
+        ? `UTF-8${file.bom ? ' BOM' : ''} · ${file.eol === '\r\n' ? 'CRLF' : 'LF'}`
+        : file ? '首次保存请选择原文件' : '请打开文件或另存为'].filter(Boolean).join(' · ');
+    }
+
+    async function runFileAction(mode) {
+      if (busy || editor.readOnly) return;
+      const opening = mode === 'open';
+      if (opening && detached && dirty() && !window.confirm('尚未保存，确定放弃修改并打开其他文件？')) return;
+      busy = true;
+      head.inert = editor.readOnly = true;
+      try {
+        let next;
+        if (opening) {
+          next = await openFile();
+        } else {
+          next = await saveFile(file, state.text, { as: mode === 'as' });
+          if (mode === 'save' && file?.url) next.url = file.url;
+        }
+        // 打开磁盘文件前，确保切换不会丢弃编辑器中尚未落库的临时内容。
+        if (!detached && recoveryPending && !(await persistNow()) && opening) {
+          throw new Error('当前内容未能保存在浏览器中，请先下载副本');
+        }
+        detached = true;
+        file = next;
+        ctx.detach?.();
+        if (opening) {
+          state.text = editor.value = file.text;
+          editor.scrollTop = preview.scrollTop = 0;
+          updateStats();
+          setView('split');
+        } else {
+          if (mode === 'as') renderPreview();
+          toast(`已保存 ${file.name}`);
+        }
+        updateFileStatus();
+      } catch (error) {
+        if (error.name === 'AbortError') return;
+        saveState.dataset.tone = 'error';
+        saveState.textContent = error.name === 'NotAllowedError' ? '没有文件权限，请重新授权或另存为' : error.message || '文件操作失败';
+        toast(saveState.textContent, 'error');
+      } finally {
+        busy = false;
+        head.inert = editor.readOnly = false;
+      }
+    }
+
+    window.addEventListener('keydown', event => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
+      event.preventDefault();
+      if (!event.repeat) void runFileAction(event.shiftKey ? 'as' : 'save');
+    });
+    window.addEventListener('beforeunload', event => {
+      if (!dirty() && !busy) return;
+      event.preventDefault();
+      event.returnValue = true;
+    });
 
     /* ---------------- 持久化 ---------------- */
 
-    const saveSoon = debounce(async () => {
-      try {
-        await ctx.store.writeState(DRAFT_KEY, state.text);
-        saveState.textContent = '已自动保存';
-      } catch {
-        saveState.textContent = '保存失败';
-      }
-    }, 500);
-
     async function persistNow() {
+      if (detached) return false;
+      clearTimeout(saveTimer);
+      saveTimer = 0;
+      const revision = draftRevision;
+      let saved = false;
       try {
         await ctx.store.writeState(DRAFT_KEY, state.text);
-        saveState.textContent = '已自动保存';
+        saved = true;
       } catch {
-        saveState.textContent = '保存失败';
+        // 不丢弃内存中的内容，允许用户下载备份。
       }
+      if (!detached && revision === draftRevision) {
+        recoveryPending = !saved;
+        saveState.textContent = saved ? '已自动保存到浏览器' : '保存失败，请下载备份';
+        saveState.dataset.tone = saved ? '' : 'error';
+      }
+      return saved;
     }
 
     async function load() {
-      // 草稿、视图、大纲位置一次读完（一次 IPC），不用等网络
-      const stored = await ctx.store.readStates([DRAFT_KEY, VIEW_KEY, OUTLINE_KEY]);
+      // 编辑内容、视图、大纲位置一次读完（一次 IPC），不用等网络
+      const stored = await ctx.store.readStates(detached ? [VIEW_KEY, OUTLINE_KEY] : [DRAFT_KEY, VIEW_KEY, OUTLINE_KEY]);
       const draft = stored?.[DRAFT_KEY] ?? '';
       const view = stored?.[VIEW_KEY] ?? 'split';
       const outlineState = stored?.[OUTLINE_KEY] ?? null;
-      state.text = typeof draft === 'string' ? draft : '';
+      if (ctx.readOriginal) {
+        try { file = await ctx.readOriginal(); }
+        catch { toast('无法读取来源页，请点击「打开」重新选择文件', 'error'); }
+      }
+      state.text = detached ? file?.text ?? '' : typeof draft === 'string' ? draft : '';
       editor.value = state.text;
       updateStats();
       if (outlineState && typeof outlineState === 'object') {
@@ -207,79 +288,36 @@ export default {
           state.outline = { x, y, collapsed: Boolean(outlineState.collapsed) };
         }
       }
-      setView(['edit', 'split', 'preview'].includes(view) ? view : 'split');
-      saveState.textContent = state.text ? '草稿已恢复' : '';
+      head.inert = false;
+      editor.readOnly = false;
+      state.view = !detached && ['edit', 'split', 'preview'].includes(view) ? view : 'split';
+      setView(state.view);
+      saveState.textContent = state.text ? '已恢复上次编辑内容' : '仅保存在此浏览器';
+      if (detached) updateFileStatus();
     }
 
     /* ---------------- 大纲目录（悬浮 + 可拖动） ---------------- */
 
-    // 每次渲染预览都会重建标题，目录跟着重建；节点和激活状态放在 buildOutline 的闭包里
-    let outlineItems = []; // [{ node, heading }]
-    let activeHeading = null;
-    let jumpLockUntil = 0; // 点目录跳转时先锁住滚动高亮，免得平滑滚动途中跳成别的标题
-
     function buildOutline() {
-      const collapseBtn = h(
-        'button',
-        { class: 'md-outline-collapse', type: 'button', title: '收起大纲', 'aria-label': '收起大纲' },
-        icon('chevron'),
-      );
-      const count = h('span', { class: 'md-outline-count' }, '');
-      const title = h(
-        'div',
-        { class: 'md-outline-title', title: '拖动调整位置，双击收起' },
-        icon('list'),
-        h('span', { class: 'md-outline-label' }, '大纲'),
-        count,
-        collapseBtn,
-      );
-      const body = h('div', { class: 'md-outline-body' });
-      const panel = h('div', { class: 'md-outline-panel', id: 'md-outline-panel' }, title, body);
-      const toggleBtn = h(
-        'button',
-        {
-          class: 'md-outline-toggle',
-          type: 'button',
-          title: '展开大纲',
-          'aria-label': '展开大纲',
-          'aria-controls': 'md-outline-panel',
-        },
-        icon('list'),
-      );
-      const root = h('div', { class: 'md-outline', role: 'navigation', 'aria-label': '文档大纲' }, panel, toggleBtn);
-      // 目录放在一个和预览区完全重合的透明层里：只让面板本身接收指针，滚轮照常落到正文
-      const layer = h('div', { class: 'md-outline-layer' }, root);
-
       let collapsed = false;
-      let dragging = null; // { pointerId, clientX, clientY, x, y, moved }
       let persistTimer = 0;
-
-      root.hidden = true;
-      root.dataset.collapsed = 'false';
-      toggleBtn.setAttribute('aria-expanded', 'false');
-
-      toggleBtn.addEventListener('click', () => setCollapsed(false));
-      collapseBtn.addEventListener('click', () => setCollapsed(true));
-      title.addEventListener('pointerdown', onPointerDown);
-      title.addEventListener('dblclick', (event) => {
-        if (!event.target.closest('button')) setCollapsed(true);
-      });
-
-      // 预览区滚动：高亮跟着走，目录本身不跟着滚
-      preview.addEventListener(
-        'scroll',
-        () => {
-          if (isVisible()) spy();
+      const list = createOutline({
+        viewport: preview,
+        onCollapse: setCollapsed,
+        onMove(rect, dx, dy) {
+          const area = previewWrap.getBoundingClientRect();
+          state.outline = { x: rect.left - area.left + dx, y: rect.top - area.top + dy, collapsed };
+          place();
         },
-        { passive: true },
-      );
-
-      // 侧边栏宽 / 高变了，重新量高度并夹住位置
-      const resizeObserver = new ResizeObserver(() => {
-        if (!isVisible() || root.hidden) return;
-        applySize();
+        onCommit() {
+          place(true);
+          persist();
+        },
       });
-      resizeObserver.observe(previewWrap);
+      const { root, panel, head: title, body, spy } = list;
+      const layer = h('div', { class: 'md-outline-layer' }, root);
+      preview.addEventListener('scroll', spy, { passive: true });
+      new ResizeObserver(() => applySize()).observe(previewWrap);
 
       /* ----- 位置 ----- */
 
@@ -297,9 +335,9 @@ export default {
 
       /**
        * 把坐标夹在预览区内显示，但不覆盖用户存下的位置：
-       * 侧边栏短暂变窄时只是临时挪一下，恢复宽度后还能回到原处。
+       * 窗口短暂变窄时只是临时挪一下，恢复宽度后还能回到原处。
        */
-      function place({ save = false, commit = false } = {}) {
+      function place(commit = false) {
         if (!isVisible() || root.hidden) return;
 
         const rect = previewWrap.getBoundingClientRect();
@@ -308,7 +346,7 @@ export default {
 
         if (!state.outline) {
           state.outline = { x: maxX, y: OUTLINE_MARGIN, collapsed };
-          save = true;
+          persistSoon();
         }
 
         const x = clamp(Number(state.outline.x), OUTLINE_MARGIN, maxX);
@@ -320,9 +358,7 @@ export default {
         // 只有拖动结束（commit）才把夹取后的坐标写回存储
         if (commit && (state.outline.x !== x || state.outline.y !== y)) {
           state.outline = { ...state.outline, x, y };
-          save = true;
         }
-        if (save) persistSoon();
       }
 
       /** 高度跟着内容走，最多占满预览区；超出部分在列表内部滚动 */
@@ -343,15 +379,14 @@ export default {
 
       /* ----- 展开 / 收起 ----- */
 
-      function setCollapsed(next, { save = true } = {}) {
+      function setCollapsed(next) {
         const wasCollapsed = collapsed;
         const area = previewWrap.getBoundingClientRect();
         const before = root.getBoundingClientRect();
         const rightEdge = before.right - area.left;
 
         collapsed = Boolean(next);
-        root.dataset.collapsed = String(collapsed);
-        toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+        list.setCollapsed(collapsed);
         if (state.outline) state.outline = { ...state.outline, collapsed };
         applySize();
 
@@ -363,82 +398,8 @@ export default {
         }
 
         if (!collapsed) spy();
-        if (save) persistSoon();
+        persistSoon();
       }
-
-      /* ----- 拖动 ----- */
-
-      function onPointerDown(event) {
-        if (!isVisible() || root.hidden) return;
-        if (event.target.closest('button')) return; // 收起按钮自己处理点击
-        if (event.pointerType === 'mouse' && event.button !== 0) return;
-        if (!state.outline) return;
-
-        event.preventDefault();
-        // 从「当前实际看到的位置」开始拖，避免位置被窄窗口临时夹过之后出现死区
-        const area = previewWrap.getBoundingClientRect();
-        const rect = root.getBoundingClientRect();
-        dragging = {
-          pointerId: event.pointerId,
-          clientX: event.clientX,
-          clientY: event.clientY,
-          x: rect.left - area.left,
-          y: rect.top - area.top,
-          moved: false,
-        };
-        root.classList.add('is-dragging');
-        try {
-          title.setPointerCapture(event.pointerId);
-        } catch {
-          /* 指针已失效时仍能拖，只是移出窗口会断 */
-        }
-        window.addEventListener('pointermove', onPointerMove);
-        window.addEventListener('pointerup', onPointerUp);
-        window.addEventListener('pointercancel', onPointerUp);
-      }
-
-      function onPointerMove(event) {
-        if (!dragging || event.pointerId !== dragging.pointerId) return;
-        const dx = event.clientX - dragging.clientX;
-        const dy = event.clientY - dragging.clientY;
-        if (!dragging.moved && Math.abs(dx) < DRAG_THRESHOLD && Math.abs(dy) < DRAG_THRESHOLD) return;
-        dragging.moved = true;
-        if (!state.outline) return;
-        // 先记原始坐标，place() 会把越界的位置夹回预览区
-        state.outline = { ...state.outline, x: dragging.x + dx, y: dragging.y + dy };
-        place();
-      }
-
-      function onPointerUp(event) {
-        if (!dragging || event.pointerId !== dragging.pointerId) return;
-        const moved = dragging.moved;
-        endDrag(event.pointerId);
-        if (moved) {
-          place({ commit: true });
-          persist();
-        }
-      }
-
-      function endDrag(pointerId) {
-        dragging = null;
-        root.classList.remove('is-dragging');
-        window.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('pointerup', onPointerUp);
-        window.removeEventListener('pointercancel', onPointerUp);
-        try {
-          title.releasePointerCapture(pointerId);
-        } catch {
-          /* ignore */
-        }
-      }
-
-      root.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape' && !collapsed) {
-          event.stopPropagation();
-          setCollapsed(true);
-          toggleBtn.focus();
-        }
-      });
 
       function persist() {
         if (!state.outline) return;
@@ -453,139 +414,21 @@ export default {
         persistTimer = setTimeout(persist, 300);
       }
 
-      /** 滚动高亮：把「刚滚过预览区顶部 24px 的那个标题」当作当前章节 */
-      function spy() {
-        if (!outlineItems.length || !isVisible() || root.hidden) return;
-        // 视图刚切换时预览区可能还没有高度，这时量出来全是 0，先不判定
-        if (!preview.clientHeight) return;
-        // 刚点了目录：等平滑滚动结束再交回给滚动监听
-        if (performance.now() < jumpLockUntil) return;
-
-        let index = 0;
-        if (preview.scrollTop + preview.clientHeight >= preview.scrollHeight - 2) {
-          index = outlineItems.length - 1; // 滚到底了，最后一条一定是当前
-        } else {
-          const previewTop = preview.getBoundingClientRect().top;
-          const line = 24;
-          for (let i = 0; i < outlineItems.length; i += 1) {
-            if (outlineItems[i].heading.getBoundingClientRect().top - previewTop <= line) index = i;
-            else break;
-          }
-        }
-
-        setActive(outlineItems[index].heading);
-      }
-
-      function setActive(heading) {
-        if (!heading || heading === activeHeading) return;
-        activeHeading = heading;
-        for (const item of outlineItems) {
-          const on = item.heading === activeHeading;
-          item.node.classList.toggle('is-active', on);
-          if (on) item.node.setAttribute('aria-current', 'true');
-          else item.node.removeAttribute('aria-current');
-        }
-
-        if (collapsed) return;
-
-        // 当前项滚出列表可视区时把它带回来（只在列表内部滚，不动正文）
-        const current = outlineItems.find((item) => item.heading === heading);
-        if (!current) return;
-        const bodyRect = body.getBoundingClientRect();
-        const nodeRect = current.node.getBoundingClientRect();
-        if (nodeRect.top < bodyRect.top) body.scrollTop -= bodyRect.top - nodeRect.top;
-        else if (nodeRect.bottom > bodyRect.bottom) body.scrollTop += nodeRect.bottom - bodyRect.bottom;
-      }
-
-      /* ----- 列表 ----- */
-
       return {
         layer,
-
-        /** 跟随预览内容重建；节点没换就只重新匹配一次高亮 */
+        jumpToId: list.jumpToId,
         sync() {
-          const headings = [...preview.querySelectorAll('h1, h2, h3, h4, h5, h6')].filter((node) => node.textContent.trim());
-          // 预览重新渲染会换掉所有标题节点：即便文字相同也要重建目录，否则会拿着旧节点量位置
-          const unchanged =
-            headings.length === outlineItems.length &&
-            headings.every((heading, index) => heading === outlineItems[index].heading);
-
-          if (unchanged) {
-            spy();
-            return;
-          }
-
-          if (!headings.length) {
-            clear(body);
-            outlineItems = [];
-            activeHeading = null;
-            count.textContent = '';
-            root.hidden = true;
-            return;
-          }
-
-          clear(body);
-          const levels = headings.map((node) => Number(node.tagName.slice(1)));
-          const minLevel = Math.min(...levels);
-          outlineItems = headings.map((heading, index) => {
-            const indent = Math.min(4, levels[index] - minLevel);
-            const node = h(
-              'button',
-              {
-                class: 'md-outline-item',
-                type: 'button',
-                title: heading.textContent.trim(),
-                dataset: { level: String(levels[index]) },
-                style: { paddingLeft: `${8 + indent * 12}px` },
-                onclick: () => jumpTo(heading),
-              },
-              h('span', { class: 'md-outline-text' }, heading.textContent.trim()),
-            );
-            body.append(node);
-            return { node, heading };
-          });
-
-          count.textContent = String(outlineItems.length);
-          root.hidden = false;
-          activeHeading = null;
-          body.scrollTop = 0;
+          list.sync(preview);
           applySize();
           spy();
         },
-
-        spy,
-
-        /** 点目录时立即高亮目标，并锁住滚动高亮一小段时间 */
-        activate(heading) {
-          jumpLockUntil = performance.now() + 700;
-          setActive(heading);
-        },
-
-        place,
-        applySize,
-
-        /** 切视图、窗口尺寸变了之后重新量一遍 */
         refresh() {
-          if (state.outline && typeof state.outline.collapsed === 'boolean') {
-            collapsed = state.outline.collapsed;
-          }
-          root.dataset.collapsed = String(collapsed);
-          toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+          collapsed = Boolean(state.outline?.collapsed);
+          list.setCollapsed(collapsed);
           applySize();
           spy();
         },
-
-        persist,
       };
-    }
-
-    function jumpTo(heading) {
-      // 用滚动代替改 hash：侧边栏里不会因此跳走焦点
-      outline.activate(heading);
-      const rect = preview.getBoundingClientRect();
-      const top = preview.scrollTop + heading.getBoundingClientRect().top - rect.top - 12;
-      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      preview.scrollTo({ top: Math.max(0, top), behavior: reduce ? 'auto' : 'smooth' });
     }
 
     function clamp(value, min, max) {
@@ -593,28 +436,10 @@ export default {
       return Math.min(Math.max(number, min), Math.max(min, max));
     }
 
-    function icon(name) {
-      const paths = {
-        list: 'M8 6h13M8 12h13M8 18h9M3 6h.01M3 12h.01M3 18h.01',
-        chevron: 'M15 18l-6-6 6-6',
-      };
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.setAttribute('fill', 'none');
-      svg.setAttribute('stroke', 'currentColor');
-      svg.setAttribute('stroke-width', '2');
-      svg.setAttribute('stroke-linecap', 'round');
-      svg.setAttribute('stroke-linejoin', 'round');
-      svg.setAttribute('aria-hidden', 'true');
-      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('d', paths[name] ?? paths.list);
-      svg.append(path);
-      return svg;
-    }
-
     /* ---------------- 视图 ---------------- */
 
     function setView(view) {
+      if (view !== state.view) ctx.store.writeState(VIEW_KEY, view).catch(() => {});
       state.view = view;
       panes.dataset.view = view;
       for (const [id, button] of viewButtons) button.setAttribute('aria-selected', String(id === view));
@@ -627,162 +452,32 @@ export default {
         if (state.view === view) outline.refresh();
       });
       if (view !== 'preview') editor.focus();
-      ctx.store.writeState(VIEW_KEY, view).catch(() => {});
-    }
-
-    /* ---------------- 当前页识别 ---------------- */
-
-    async function detectPage({ force = false } = {}) {
-      if (detecting) return;
-      detecting = true;
-
-      let info;
-      try {
-        info = await ctx.page.markdownInfo({ fresh: force });
-      } catch (error) {
-        if (force) toast(error?.message || '读取页面失败', 'error');
-        return;
-      } finally {
-        detecting = false;
-      }
-
-      if (!info?.isMarkdown || !info.source) {
-        if (force) toast('当前页面看起来不是 Markdown 原文');
-        note.hidden = true;
-        return;
-      }
-
-      const label = REASON_LABEL[info.reason] || '页面内容';
-
-      // 草稿恰好等于上一次自动载入的页面内容 → 说明用户没动过，可以跟着换页自动更新
-      const untouched = !state.text.trim() || state.text === state.pageSource;
-      const changedPage = (info.url || '') !== state.pageUrl;
-
-      if (force || (untouched && changedPage)) {
-        loadFromPage(info, label);
-      } else if (untouched) {
-        showNote(`当前页面是 Markdown（${label}）· 已载入 ${state.text.length} 字`, previewLabel(), () => togglePagePreview(), 'preview');
-      } else {
-        showNote(`当前页面是 Markdown（${label}）`, '载入当前页', () => loadFromPage(info, label), 'load');
-      }
-    }
-
-    function loadFromPage(info, label) {
-      state.text = info.source;
-      state.pageUrl = info.url || '';
-      state.pageSource = info.source;
-      editor.value = info.source;
-      updateStats();
-      if (state.view === 'edit') setView('split');
-      else renderPreview();
-      persistNow();
-      showNote(`当前页面是 Markdown（${label}）· 已载入 ${state.text.length} 字`, previewLabel(), () => togglePagePreview(), 'preview');
-    }
-
-    function showNote(message, actionLabel, action, kind = '') {
-      clear(note);
-      note.hidden = false;
-      note.append(h('span', { class: 'md-note-text' }, message));
-      state.noteButton = null;
-      state.noteKind = '';
-      if (actionLabel) {
-        const button = h('button', { class: 'md-note-btn', type: 'button', onclick: action }, actionLabel);
-        note.append(button);
-        state.noteButton = button;
-        state.noteKind = kind;
-      }
-    }
-
-    /* ---------------- 页面预览（可切换） ---------------- */
-
-    function previewLabel() {
-      return state.pageActive ? '还原页面' : '在页面中预览';
-    }
-
-    function syncPreviewUi() {
-      pageBtn.textContent = state.pageActive ? '还原页面' : '页面预览';
-      pageBtn.title = state.pageActive ? '把页面切回原文' : '把渲染结果覆盖到当前页面';
-      pageBtn.classList.toggle('is-on', state.pageActive);
-      if (state.noteButton && state.noteKind === 'preview') {
-        state.noteButton.textContent = previewLabel();
-      }
-    }
-
-    async function refreshPreviewState() {
-      try {
-        const info = await ctx.page.previewState();
-        state.pageActive = Boolean(info?.active);
-      } catch {
-        state.pageActive = false;
-      }
-      syncPreviewUi();
-    }
-
-    async function togglePagePreview() {
-      if (!state.text.trim()) {
-        toast('还没有内容');
-        return;
-      }
-
-      try {
-        const result = state.pageActive
-          ? await ctx.page.restorePage()
-          : await ctx.page.renderOnPage({
-              html: renderMarkdown(state.text),
-              source: state.text,
-              title: 'Markdown 预览',
-            });
-
-        if (result?.error) {
-          toast(result.error, 'error');
-          return;
-        }
-
-        state.pageActive = Boolean(result?.active ?? !state.pageActive);
-        syncPreviewUi();
-        toast(state.pageActive ? '已在页面中渲染，右上角可切回原文' : '已还原页面原文');
-      } catch (error) {
-        toast(error?.message || '操作失败', 'error');
-      }
     }
 
     /* ---------------- 动作 ---------------- */
 
     function loadSample() {
-      state.text = SAMPLE;
+      if (editor.readOnly || editor.value.trim()) return;
       editor.value = SAMPLE;
-      updateStats();
-      renderPreview();
+      onInput();
       void persistNow();
       toast('已载入示例');
     }
 
-    function appendText(value) {
-      const insert = String(value ?? '');
-      if (!insert) return;
-      const start = editor.selectionStart ?? editor.value.length;
-      const end = editor.selectionEnd ?? start;
-      const before = editor.value.slice(0, start);
-      const after = editor.value.slice(end);
-      const padding = before && !before.endsWith('\n') ? '\n\n' : '';
-      editor.value = `${before}${padding}${insert}${after}`;
-      const caret = before.length + padding.length + insert.length;
-      editor.setSelectionRange?.(caret, caret);
-      onInput();
-    }
-
-    async function grabSelection() {
-      try {
-        const text = await ctx.page.selection();
-        if (!text) {
-          toast('页面上没有选中内容');
-          return;
-        }
-        appendText(text);
-        toast('已插入选中内容');
-      } catch (error) {
-        toast(error?.message || '读取选区失败', 'error');
-      }
+    async function appendText(text) {
+      if (typeof text !== 'string' || !text.trim()) throw new Error('没有可追加的文字');
+      if (!(await ready)) throw new Error('编辑器加载失败，未追加选区');
+      if (detached || busy) throw new Error('正在处理本地文件，请重新打开编辑器后追加');
+      // 无论光标、选区在哪里，都只追加到末尾，保留尚未自动保存的手动编辑。
+      const before = editor.value;
+      const padding = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+      editor.value = before + padding + text;
+      onInput(true);
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+      editor.scrollTop = editor.scrollHeight;
+      preview.scrollTop = preview.scrollHeight;
+      if (!(await persistNow())) throw new Error('选区已追加，但保存失败，请下载备份');
+      toast('已追加到文末');
     }
 
     async function copyHtml() {
@@ -790,8 +485,12 @@ export default {
         toast('还没有内容');
         return;
       }
-      const ok = await copyText(renderMarkdown(state.text));
-      toast(ok ? 'HTML 已复制' : '复制失败', ok ? '' : 'error');
+      try {
+        const ok = await copyText(renderDocument(state.text, file?.url));
+        toast(ok ? 'HTML 已复制' : '复制失败', ok ? '' : 'error');
+      } catch {
+        toast('渲染失败，未复制 HTML', 'error');
+      }
     }
 
     function download() {
@@ -814,45 +513,28 @@ export default {
     }
 
     function clearAll() {
-      state.text = '';
+      if (editor.readOnly || !editor.value || !window.confirm('确定清空当前编辑内容？')) return;
       editor.value = '';
-      note.hidden = true;
-      state.noteButton = null;
-      state.noteKind = '';
-      updateStats();
-      renderPreview();
+      onInput();
       void persistNow();
       editor.focus();
     }
 
     /* ---------------- 生命周期 ---------------- */
 
-    const ready = load().catch((error) => {
+    const ready = load().then(() => true, (error) => {
       clear(root);
       root.append(h('div', { class: 'banner', dataset: { tone: 'error' } }, String(error?.message || error)));
+      return false;
+    });
+    window.addEventListener('pagehide', () => {
+      if (saveTimer) void persistNow();
     });
 
-    // 页面上的浮动条被点击时，面板里的按钮文案也要跟着变
-    if (!previewListenerBound && typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
-      previewListenerBound = true;
-      chrome.runtime.onMessage.addListener((message) => {
-        if (message?.type !== 'page.preview-changed') return;
-        state.pageActive = Boolean(message.active);
-        syncPreviewUi();
-      });
-    }
-
     return {
-      show(payload) {
-        // 等草稿恢复完再判断当前页，避免把刚恢复的草稿覆盖掉。
-        // 面板与页面状态、页面识别互不依赖，并行做，别串成两段等待。
-        ready.then(() => {
-          if (payload?.text) appendText(payload.text);
-          if (state.view === 'preview') renderPreview();
-          editor.focus();
-          void refreshPreviewState();
-          void detectPage();
-        });
+      appendText,
+      async show() {
+        if (await ready) outline.refresh();
       },
     };
   },

@@ -43,15 +43,10 @@ const injecting = new Map();
 function ensureContentScript(tabId) {
   if (injecting.has(tabId)) return injecting.get(tabId);
   const run = (target) =>
-    Promise.resolve().then(() => chrome.scripting.executeScript({ target, files: ['content/content.js'] }));
-  let injectingTask;
-  try {
-    // 先试所有 frame（旧标签页里的 iframe 也没有脚本）；某一层没权限时退回只注顶层
-    injectingTask = run({ tabId, allFrames: true }).catch(() => run({ tabId }));
-  } catch {
-    return Promise.resolve(false);
-  }
-  const task = injectingTask
+    Promise.resolve().then(() => chrome.scripting.executeScript({ target, files: ['core/shortcut.js', 'content/content.js'] }));
+  // run 将同步异常也转为 Promise 拒绝；部分 frame 无权限时回退到顶层。
+  const task = run({ tabId, allFrames: true })
+    .catch(() => run({ tabId }))
     .then(() => true)
     .catch(() => false)
     .finally(() => injecting.delete(tabId));
@@ -111,28 +106,4 @@ export async function focusMatch(index) {
 
 export async function clearMarks() {
   return call('page.clearMarks');
-}
-
-/** 判定当前页是不是 Markdown 原文（.md 链接 / text/markdown / 内容特征）；fresh 跳过页面侧缓存 */
-export async function markdownInfo({ fresh = false } = {}) {
-  return call('page.markdown', fresh ? { fresh: true } : {});
-}
-
-/** 把渲染好的 HTML 覆盖到页面上（原内容可还原） */
-export async function renderOnPage({ html, source, title }) {
-  return call('page.renderPreview', { html, source, title });
-}
-
-export async function restorePage() {
-  return call('page.restorePreview');
-}
-
-/** 页面现在是不是处于预览状态（按钮要跟着变成「还原」） */
-export async function previewState() {
-  return call('page.previewState');
-}
-
-export async function pageInfo() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  return { title: tab?.title ?? '', url: tab?.url ?? '' };
 }

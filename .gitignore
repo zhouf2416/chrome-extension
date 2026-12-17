@@ -5,6 +5,9 @@ node_modules/
 *.log
 logs/
 
+# 本地验收 / 性能脚本、测试夹具和截图产物，不纳入版本库
+.harness/
+
 # 本地环境变量
 .env
 .env.local

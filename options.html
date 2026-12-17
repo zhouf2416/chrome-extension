@@ -17,11 +17,11 @@
       <section class="card">
         <h2>连接</h2>
         <label class="field">
-          <span class="label">AI Hub 地址</span>
+          <span class="label">AI Hub 地址（填写根地址，不含 /gateway/ai-hub）</span>
           <input id="base-url" class="input" type="url" placeholder="http://127.0.0.1:3010" autocomplete="off" />
         </label>
         <label class="field">
-          <span class="label">访问令牌（AI Hub 开启令牌时必填）</span>
+          <span class="label">访问令牌（开启令牌时必填，只填写令牌本身，无需 Bearer）</span>
           <input id="token" class="input" type="password" placeholder="在 AI Hub 设置页查看，形如 AbCd…WxYz" autocomplete="off" />
         </label>
         <div class="row">
@@ -75,9 +75,24 @@
       </section>
 
       <section class="card">
+        <h2>本地 Markdown 阅读</h2>
+        <p class="file-access-intro">直接用 Chrome 打开本地 Markdown 文件即可预览，无需打开侧边栏或启动 AI Hub。</p>
+        <div class="row">
+          <button id="open-extension-details" class="btn btn-ghost btn-sm" type="button">打开本扩展详情</button>
+          <button id="check-file-access" class="btn btn-ghost btn-sm" type="button">重新检测</button>
+          <span id="file-access-status" class="status" role="status">正在检测文件网址访问权限…</span>
+        </div>
+        <ol class="tips file-access-steps">
+          <li>在扩展详情中开启「允许访问文件网址」，再刷新已打开的文件。此权限适用于本地文件网址，不限于 Markdown。</li>
+          <li>Windows：右键 <code>.md</code> 文件 →「打开方式」→「选择其他应用」→ Google Chrome →「始终」。其他扩展名需分别设置。</li>
+        </ol>
+      </section>
+
+      <section class="card">
         <h2>用法</h2>
         <ul class="tips">
-          <li>点工具栏图标打开侧边栏，顶部的四个按钮对应四个模块（EN 里再分「翻译 / 精读 / 生词本」）。</li>
+          <li>点工具栏图标打开侧边栏：会话、搜索、EN（翻译 / 精读 / 生词本）。</li>
+          <li>右键扩展图标可打开 Markdown 编辑器。网页右键可预览 Markdown 原文；选中文字后点「使用 Markdown 编辑器打开」，会把选区追加到当前内容末尾。</li>
           <li>在网页里选中文字，选区上方会弹出浮动工具栏；点「问助手」只会把文字带进输入框，不会自动发送。</li>
           <li>在网页里按快捷键（默认 <kbd>Ctrl</kbd>+<kbd>M</kbd>，macOS 为 <kbd>⌃</kbd>+<kbd>M</kbd>）打开 / 关闭侧边栏；<code>chrome://</code> 等内置页面用 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Y</kbd> 或点工具栏图标。</li>
           <li>页面上选中文字后右键，也可直接「解释 / 翻译 / 搜索 / 精读」；翻译只做中文 ⇄ 英文。</li>
